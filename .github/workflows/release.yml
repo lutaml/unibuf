@@ -3,9 +3,11 @@
 name: release
 
 permissions:
+permissions:
   contents: write
   packages: write
   id-token: write
+  pull-requests: write
 
 on:
   workflow_dispatch:
