@@ -82,7 +82,10 @@ jobs:
             [ -x "$dir/cargo" ] || printf '%s:' "$dir"
           done)"
           echo "cargo visible on the install PATH: $(command -v cargo >/dev/null && echo yes || echo no)"
-          env PATH="$clean_path" gem install --local unibuf-*.gem --no-document
+          # No --local: rb_sys is a real runtime dependency and must resolve
+          # from rubygems even on the toolchain-less machine; only cargo is
+          # hidden, never the network.
+          env PATH="$clean_path" gem install unibuf-*.gem --no-document
           env PATH="$clean_path" ruby -e '
             require "unibuf"
             abort "FAIL: the engine loaded without cargo" if Unibuf::Native.available?
