@@ -4,6 +4,11 @@ require_relative "unibuf/version"
 require_relative "unibuf/errors"
 
 module Unibuf
+  # The Rust engine tier, and the adapter that flattens the Ruby models
+  # into the descriptors it consumes.
+  autoload :Native, "unibuf/native"
+  autoload :NativeBridge, "unibuf/native_bridge"
+
   # Module for all parsers
   module Parsers
     # Text format parser
@@ -93,6 +98,8 @@ module Unibuf
   # Module for serializers
   module Serializers
     autoload :BinarySerializer, "unibuf/serializers/binary_serializer"
+    autoload :Flatbuffers, "unibuf/serializers/flatbuffers"
+    autoload :Capnproto, "unibuf/serializers/capnproto"
   end
 
   class << self

@@ -13,3 +13,8 @@ gem "rubocop-performance"
 gem "rubocop-rake"
 gem "rubocop-rspec"
 gem "simplecov"
+
+# The native Rust extension: rake-compiler drives the compile, and the
+# cross-gem dock derives the native:<platform> tasks (the parsanol flow).
+gem "rake-compiler"
+gem "rb_sys"

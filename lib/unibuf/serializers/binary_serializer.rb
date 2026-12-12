@@ -32,6 +32,16 @@ module Unibuf
                 "Message type required or schema must have exactly one message"
         end
 
+        # Native engine fast path: the Rust serializer emits the same wire
+        # bytes from the flattened message.
+        if Native.available?
+          return Native.serialize_binary(
+            NativeBridge.message_fields(message),
+            NativeBridge.proto3_schema(schema),
+            message_type,
+          )
+        end
+
         # Serialize all fields
         serialize_fields(message, msg_def)
       end

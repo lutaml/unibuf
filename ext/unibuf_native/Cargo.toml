@@ -1,0 +1,15 @@
+[package]
+name = "unibuf_native"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+description = "Rust extension for the unibuf gem: the binary parsers, serializers and validators as UNIBUF::Native"
+repository = "https://github.com/lutaml/unibuf"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+magnus = { version = "0.9", features = ["bytes"] }

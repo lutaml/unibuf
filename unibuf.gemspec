@@ -5,11 +5,18 @@ require_relative "lib/unibuf/version"
 Gem::Specification.new do |spec|
   spec.name = "unibuf"
   spec.version = Unibuf::VERSION
-  spec.authors       = ["Ribose Inc."]
+  spec.authors = ["Ribose Inc."]
   spec.email = ["ronald.tse@ribose.com"]
 
-  spec.summary = "Universal Protocol Buffer & FlatBuffer Parser"
-  spec.description = "A pure Ruby gem for parsing Protocol Buffers text format (textproto/txtpb) and FlatBuffers schema definitions with rich domain models"
+  spec.summary = "Universal Protocol Buffer & FlatBuffer Parser, accelerated by a Rust native extension"
+  spec.description = <<~DESC
+    Unibuf parses Protocol Buffers (textproto and binary wire format),
+    FlatBuffers and Cap'n Proto, with rich domain models. On CRuby the binary
+    parsers, serializers and validators run on a Rust native extension
+    (precompiled per platform, or compiled at install via rb-sys); every other
+    engine — and UNIBUF_PURE_RUBY=1 — falls back to the pure-Ruby
+    implementations.
+  DESC
   spec.homepage = "https://github.com/lutaml/unibuf"
   spec.required_ruby_version = ">= 3.1.0"
   spec.license = "MIT"
@@ -19,17 +26,20 @@ Gem::Specification.new do |spec|
   spec.metadata["changelog_uri"] = "https://github.com/lutaml/unibuf/blob/main/CHANGELOG.md"
   spec.metadata["rubygems_mfa_required"] = "true"
 
+  # The Rust extension (rb-sys/magnus) defines Unibuf::Native.
+  spec.extensions = ["ext/unibuf_native/extconf.rb"]
+
   # Specify which files should be added to the gem when it is released.
-  # The `git ls-files -z` loads the files in the RubyGem that have been added into git.
-  gemspec = File.basename(__FILE__)
-  spec.files = IO.popen(%w[git ls-files -z], chdir: __dir__,
-                                             err: IO::NULL) do |ls|
-    ls.readlines("\x0", chomp: true).reject do |f|
-      (f == gemspec) ||
-        f.start_with?(*%w[bin/ test/ spec/ features/ .git .github appveyor
-                          Gemfile])
-    end
-  end
+  spec.files = Dir.glob("{lib,exe,ext}/**/*") + %w[
+    README.adoc
+    Cargo.toml
+    Cargo.lock
+  ]
+  spec.files.reject! { |f| File.directory?(f) }
+  spec.files.reject! { |f| f.include?("/target/") || f.start_with?("target/") }
+  # Compiled artifacts never ship in the source gem: rake-compiler
+  # stages the extension into the platform gems.
+  spec.files.reject! { |f| f =~ /\.(dll|so|dylib|lib|bundle)\Z/ }
   spec.bindir = "exe"
   spec.executables = spec.files.grep(%r{\Aexe/}) { |f| File.basename(f) }
   spec.require_paths = ["lib"]
@@ -39,4 +49,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency "lutaml", "~> 0.12.0"
   spec.add_dependency "parslet", "~> 2.0"
   spec.add_dependency "thor", "~> 1.4"
+  # Build/runtime dependency of the native extension (extconf requires
+  # rb_sys/mkmf at source-gem install time).
+  spec.add_dependency "rb_sys", "~> 0.9.130"
 end

@@ -1,0 +1,728 @@
+//! Magnus binding: unibuf's binary parsers, serializers and validators
+//! as a native Ruby extension. `require "unibuf/unibuf_native"`
+//! defines `UNIBUF::Native` with module functions mirroring the Ruby
+//! entry points:
+//!
+//! | Ruby | `UNIBUF::Native` |
+//! |---|---|
+//! | `Parsers::Binary::WireFormatParser#parse` | `parse_binary` |
+//! | `Serializers::BinarySerializer#serialize` | `serialize_binary` |
+//! | `Parsers::Flatbuffers::BinaryParser#parse` | `parse_flatbuffers` |
+//! | `Serializers::Flatbuffers::BinarySerializer#serialize` | `serialize_flatbuffers` |
+//! | `Parsers::Capnproto::BinaryParser#parse` | `parse_capnproto` |
+//! | `Serializers::Capnproto::BinarySerializer#serialize` | `serialize_capnproto` |
+//! | `Validators::SchemaValidator#validate` | `validate_schema` |
+//! | `Validators::TypeValidator.validate_field` | `validate_field_type` |
+//! | `Validators::TypeValidator.validate_message` | `validate_message_types` |
+//!
+//! Schemas and messages cross the boundary as plain Ruby data — the
+//! flattened descriptors `lib/unibuf/native_bridge.rb` builds — so the
+//! engines in the sibling modules never touch the Ruby VM and stay
+//! unit-testable with plain `cargo test`.
+
+// The engines are method-for-method ports of the Ruby classes, so they
+// keep the whole surface those classes expose (far pointers,
+// capabilities, byte reads, the type predicates). The entry points
+// reach most of it; `cargo test` reaches the rest.
+#![allow(dead_code)]
+
+mod capnproto;
+mod error;
+mod flatbuffers;
+mod proto3;
+mod validators;
+mod value;
+
+use capnproto::{BinaryParser as CapnprotoParser, BinarySerializer as CapnprotoSerializer};
+use flatbuffers::{BinaryParser as FlatbuffersParser, BinarySerializer as FlatbuffersSerializer};
+use magnus::{
+    encoding::EncodingCapable, function, prelude::*, Error, RArray, RHash, RString, Ruby, Value,
+};
+use proto3::{BinarySerializer as Proto3Serializer, Schema as Proto3Schema, WireFormatParser};
+use validators::SchemaValidator;
+
+use crate::capnproto::Schema as CapnprotoSchema;
+use crate::error::EngineError;
+use crate::flatbuffers::Schema as FlatbuffersSchema;
+use crate::value::{Enc, Field, MapKey, RbMap};
+
+/// The engine version, for diagnostics (`UNIBUF::Native::VERSION`).
+const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// Resolve a Ruby exception class by dotted name. Each scope is either a
+/// class (`Object`) or a module (`Unibuf`), so the walk carries a plain
+/// `Value` and reaches the lookup through whichever wrapper fits.
+fn exception_class(ruby: &Ruby, name: &str) -> magnus::ExceptionClass {
+    let mut scope = ruby.class_object().as_value();
+
+    for part in name.split("::") {
+        scope = match magnus::RModule::from_value(scope) {
+            Some(module) => match module.const_get::<_, Value>(part) {
+                Ok(found) => found,
+                Err(_) => return ruby.exception_runtime_error(),
+            },
+            None => match magnus::RClass::from_value(scope) {
+                Some(class) => match class.const_get::<_, Value>(part) {
+                    Ok(found) => found,
+                    Err(_) => return ruby.exception_runtime_error(),
+                },
+                None => return ruby.exception_runtime_error(),
+            },
+        };
+    }
+
+    magnus::ExceptionClass::from_value(scope).unwrap_or_else(|| ruby.exception_runtime_error())
+}
+
+/// Map an engine failure onto the Ruby exception the reference
+/// implementation raises for the same condition.
+fn ruby_error(ruby: &Ruby, error: EngineError) -> Error {
+    let class = match &error {
+        EngineError::Argument(_) => ruby.exception_arg_error(),
+        EngineError::Parse(_) => exception_class(ruby, "Unibuf::ParseError"),
+        EngineError::Serialization(_) => exception_class(ruby, "Unibuf::SerializationError"),
+        EngineError::TypeCoercion(_) => exception_class(ruby, "Unibuf::TypeCoercionError"),
+        EngineError::Validation(_) => exception_class(ruby, "Unibuf::TypeValidationError"),
+        EngineError::Type(_) => ruby.exception_type_error(),
+        EngineError::NoMethod(_) => ruby.exception_no_method_error(),
+        EngineError::Runtime(_) => ruby.exception_runtime_error(),
+    };
+
+    Error::new(class, error.message().to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+
+/// Read a Ruby value into the engines' flattened form.
+fn value_from_ruby(ruby: &Ruby, value: Value) -> Result<crate::value::Value, Error> {
+    use crate::value::Value as Flat;
+
+    if value.is_nil() {
+        return Ok(Flat::Nil);
+    }
+    // `true`/`false` strictly: a `bool` conversion would report every
+    // truthy Ruby object as `true`.
+    if magnus::value::Qtrue::from_value(value).is_some() {
+        return Ok(Flat::Bool(true));
+    }
+    if magnus::value::Qfalse::from_value(value).is_some() {
+        return Ok(Flat::Bool(false));
+    }
+    // Integers and Floats strictly by type: the numeric conversions
+    // truncate (a Float would become an Integer), which would silently
+    // change what the engines encode.
+    if let Some(integer) = magnus::Integer::from_value(value) {
+        return Ok(Flat::Int(integer.to_i128()?));
+    }
+    if let Some(float) = magnus::Float::from_value(value) {
+        return Ok(Flat::Float(float.to_f64()));
+    }
+    if let Some(string) = RString::from_value(value) {
+        let bytes = string.to_bytes();
+        let enc = if string.enc_get() == ruby.utf8_encindex() {
+            Enc::Utf8
+        } else {
+            Enc::Binary
+        };
+        return Ok(Flat::Str(bytes.to_vec(), enc));
+    }
+    if let Some(symbol) = magnus::Symbol::from_value(value) {
+        return Ok(Flat::Symbol(symbol.name()?.to_string()));
+    }
+    if let Some(array) = RArray::from_value(value) {
+        let items = array
+            .into_iter()
+            .map(|item| value_from_ruby(ruby, item))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(Flat::Array(items));
+    }
+    if let Some(hash) = RHash::from_value(value) {
+        return Ok(Flat::Map(map_from_ruby(ruby, hash)?));
+    }
+
+    Ok(Flat::Other(class_name_of(value)?))
+}
+
+/// Build an [`RbMap`] from a Ruby Hash, preserving key kind and order.
+fn map_from_ruby(ruby: &Ruby, hash: RHash) -> Result<RbMap, Error> {
+    let mut map = RbMap::default();
+
+    hash.foreach(|key: Value, value: Value| {
+        let key = if let Some(symbol) = magnus::Symbol::from_value(key) {
+            MapKey::Symbol(symbol.name()?.to_string())
+        } else {
+            MapKey::Str(
+                <String as magnus::TryConvert>::try_convert(key).unwrap_or_else(|_| String::new()),
+            )
+        };
+        let value = value_from_ruby(ruby, value)?;
+
+        // `map[key] = value`: assignment keeps the original position.
+        match key {
+            MapKey::Str(name) => map.set_str(name, value),
+            MapKey::Symbol(name) => map.set_sym(name, value),
+        }
+        Ok(magnus::r_hash::ForEach::Continue)
+    })?;
+
+    Ok(map)
+}
+
+/// `value.class.to_s` — for values the engines only need to name.
+fn class_name_of(value: Value) -> Result<String, Error> {
+    let class: Value = value.funcall("class", ())?;
+    let name: RString = class.funcall("to_s", ())?;
+    name.to_string()
+}
+
+/// Hand an engine value back to Ruby.
+fn value_to_ruby(ruby: &Ruby, value: &crate::value::Value) -> Result<Value, Error> {
+    Ok(match value {
+        crate::value::Value::Nil => ruby.qnil().as_value(),
+        crate::value::Value::Bool(boolean) => {
+            if *boolean {
+                ruby.qtrue().as_value()
+            } else {
+                ruby.qfalse().as_value()
+            }
+        }
+        crate::value::Value::Int(integer) => ruby.integer_from_i128(*integer).as_value(),
+        crate::value::Value::Float(float) => ruby.float_from_f64(*float).as_value(),
+        crate::value::Value::Str(bytes, Enc::Utf8) => ruby
+            .enc_str_new(bytes.as_slice(), ruby.utf8_encoding())
+            .as_value(),
+        crate::value::Value::Str(bytes, Enc::Binary) => ruby
+            .enc_str_new(bytes.as_slice(), ruby.ascii8bit_encoding())
+            .as_value(),
+        crate::value::Value::Symbol(name) => ruby.to_symbol(name.as_str()).as_value(),
+        crate::value::Value::Array(items) => {
+            let array = ruby.ary_new_capa(items.len());
+            for item in items {
+                array.push(value_to_ruby(ruby, item)?)?;
+            }
+            array.as_value()
+        }
+        crate::value::Value::Map(map) => hash_to_ruby(ruby, map)?.as_value(),
+        // A nested message reaches Ruby as the `{"fields" => [...]}` Hash
+        // the reference builds.
+        crate::value::Value::Message(fields) => {
+            let hash = ruby.hash_new();
+            hash.aset("fields", fields_to_ruby(ruby, fields)?)?;
+            hash.as_value()
+        }
+        crate::value::Value::Other(name) => {
+            return Err(Error::new(
+                ruby.exception_type_error(),
+                format!("cannot return an instance of {name} to Ruby"),
+            ))
+        }
+    })
+}
+
+/// Build a Ruby Hash from an [`RbMap`], preserving key kinds and order.
+fn hash_to_ruby(ruby: &Ruby, map: &RbMap) -> Result<RHash, Error> {
+    let hash = ruby.hash_new_capa(map.entries.len());
+
+    for (key, value) in map.iter() {
+        let key_value = match key {
+            MapKey::Str(name) => ruby.str_new(name).as_value(),
+            MapKey::Symbol(name) => ruby.to_symbol(name.as_str()).as_value(),
+        };
+        hash.aset(key_value, value_to_ruby(ruby, value)?)?;
+    }
+
+    Ok(hash)
+}
+
+/// Build the `{"name" => ..., "value" => ...}` array the reference's
+/// `parse_fields` hands to `Models::Message`.
+fn fields_to_ruby(ruby: &Ruby, fields: &[Field]) -> Result<RArray, Error> {
+    let array = ruby.ary_new_capa(fields.len());
+
+    for field in fields {
+        let hash = ruby.hash_new();
+        hash.aset("name", ruby.str_new(field.name.as_str()))?;
+        hash.aset("value", value_to_ruby(ruby, &field.value)?)?;
+        array.push(hash)?;
+    }
+
+    Ok(array)
+}
+
+/// Read a compiled message: an Array of `[name, value, nested]` triples
+/// (see `Unibuf::NativeBridge.message_fields`).
+fn fields_from_ruby(ruby: &Ruby, array: RArray) -> Result<Vec<Field>, Error> {
+    let mut fields = Vec::with_capacity(array.len());
+
+    for item in array {
+        let triple = RArray::from_value(item).ok_or_else(|| {
+            Error::new(
+                ruby.exception_type_error(),
+                "expected a compiled field [name, value, nested]",
+            )
+        })?;
+        let parts: Vec<Value> = triple.into_iter().collect();
+        if parts.len() != 3 {
+            return Err(Error::new(
+                ruby.exception_type_error(),
+                "expected a compiled field [name, value, nested]",
+            ));
+        }
+
+        let name = <String as magnus::TryConvert>::try_convert(parts[0])?;
+        let nested = RArray::from_value(parts[2]);
+
+        let value = match nested {
+            Some(nested) => crate::value::Value::Message(fields_from_ruby(ruby, nested)?),
+            None => value_from_ruby(ruby, parts[1])?,
+        };
+
+        fields.push(Field::new(name, value));
+    }
+
+    Ok(fields)
+}
+
+/// A named argument that may be `nil`.
+fn optional_name(value: Value) -> Result<Option<String>, Error> {
+    if value.is_nil() {
+        return Ok(None);
+    }
+
+    <Option<String> as magnus::TryConvert>::try_convert(value)
+}
+
+// ---------------------------------------------------------------------------
+// Schema descriptors
+// ---------------------------------------------------------------------------
+
+/// Read a Hash entry.
+fn hash_get(hash: RHash, key: &str) -> Result<Option<Value>, Error> {
+    Ok(hash.get(key))
+}
+
+/// Read an Array-of-Hash entry.
+fn hash_array(hash: RHash, key: &str) -> Result<Vec<RHash>, Error> {
+    match hash_get(hash, key)? {
+        Some(value) => match RArray::from_value(value) {
+            Some(array) => {
+                let mut hashes = Vec::with_capacity(array.len());
+                for item in array {
+                    match RHash::from_value(item) {
+                        Some(hash) => hashes.push(hash),
+                        None => {
+                            return Err(Error::new(
+                                Ruby::get()
+                                    .expect("Ruby VM available in extension calls")
+                                    .exception_type_error(),
+                                format!("expected a Hash in {key}"),
+                            ))
+                        }
+                    }
+                }
+                Ok(hashes)
+            }
+            None => Ok(Vec::new()),
+        },
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Read an optional String entry.
+fn hash_string(hash: RHash, key: &str) -> Result<Option<String>, Error> {
+    match hash_get(hash, key)? {
+        Some(value) if !value.is_nil() => {
+            <Option<String> as magnus::TryConvert>::try_convert(value)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Read an Integer entry.
+fn hash_integer(hash: RHash, key: &str) -> Result<Option<i128>, Error> {
+    match hash_get(hash, key)? {
+        Some(value) if !value.is_nil() => {
+            let integer: i128 = magnus::TryConvert::try_convert(value)?;
+            Ok(Some(integer))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Build the proto3 schema descriptor (`NativeBridge.proto3_schema`).
+fn proto3_schema_from_ruby(ruby: &Ruby, hash: RHash) -> Result<Proto3Schema, Error> {
+    let mut messages = Vec::new();
+
+    for message in hash_array(hash, "messages")? {
+        let mut fields = Vec::new();
+
+        for field in hash_array(message, "fields")? {
+            fields.push(proto3::FieldDef {
+                name: hash_string(field, "name")?.unwrap_or_default(),
+                number: hash_integer(field, "number")?,
+                type_: hash_string(field, "type")?.unwrap_or_default(),
+                label: hash_string(field, "label")?,
+                map: hash_integer(field, "map")?.unwrap_or(0) != 0,
+            });
+        }
+
+        messages.push(proto3::MessageDef {
+            name: hash_string(message, "name")?.unwrap_or_default(),
+            fields,
+        });
+    }
+
+    let _ = ruby;
+    Ok(Proto3Schema { messages })
+}
+
+/// Build the FlatBuffers schema descriptor
+/// (`NativeBridge.flatbuffers_schema`).
+fn flatbuffers_schema_from_ruby(hash: RHash) -> Result<FlatbuffersSchema, Error> {
+    let objects = |key: &str| -> Result<Vec<flatbuffers::ObjectDef>, Error> {
+        let mut defs = Vec::new();
+
+        for object in hash_array(hash, key)? {
+            let mut fields = Vec::new();
+
+            for field in hash_array(object, "fields")? {
+                let type_ = match hash_string(field, "vector")? {
+                    Some(element) => flatbuffers::FbType::Vector(element),
+                    None => {
+                        flatbuffers::FbType::Named(hash_string(field, "type")?.unwrap_or_default())
+                    }
+                };
+                fields.push(flatbuffers::FieldDef {
+                    name: hash_string(field, "name")?.unwrap_or_default(),
+                    type_,
+                });
+            }
+
+            defs.push(flatbuffers::ObjectDef {
+                name: hash_string(object, "name")?.unwrap_or_default(),
+                fields,
+            });
+        }
+
+        Ok(defs)
+    };
+
+    let mut enums = Vec::new();
+    for enum_def in hash_array(hash, "enums")? {
+        let mut values = Vec::new();
+        if let Some(raw) = hash_get(enum_def, "values")? {
+            if let Some(pairs) = RHash::from_value(raw) {
+                pairs.foreach(|name: Value, number: Value| {
+                    let name: String = magnus::TryConvert::try_convert(name)?;
+                    let number: i128 = magnus::TryConvert::try_convert(number)?;
+                    values.push((name, number));
+                    Ok(magnus::r_hash::ForEach::Continue)
+                })?;
+            }
+        }
+
+        enums.push(flatbuffers::EnumDef {
+            name: hash_string(enum_def, "name")?.unwrap_or_default(),
+            type_: hash_string(enum_def, "type")?.unwrap_or_default(),
+            values,
+        });
+    }
+
+    let mut unions = Vec::new();
+    if let Some(raw) = hash_get(hash, "unions")? {
+        if let Some(array) = RArray::from_value(raw) {
+            for item in array {
+                if let Ok(name) = <String as magnus::TryConvert>::try_convert(item) {
+                    unions.push(name);
+                }
+            }
+        }
+    }
+
+    Ok(FlatbuffersSchema {
+        root_type: hash_string(hash, "root_type")?,
+        tables: objects("tables")?,
+        structs: objects("structs")?,
+        enums,
+        unions,
+    })
+}
+
+/// Build the Cap'n Proto schema descriptor
+/// (`NativeBridge.capnproto_schema`).
+fn capnproto_schema_from_ruby(ruby: &Ruby, hash: RHash) -> Result<CapnprotoSchema, Error> {
+    let mut structs = Vec::new();
+
+    for struct_def in hash_array(hash, "structs")? {
+        let mut fields = Vec::new();
+
+        for field in hash_array(struct_def, "fields")? {
+            let type_ = match hash_string(field, "element_type")? {
+                // A `List(T)` generic (`type[:generic] == "List"`).
+                Some(element) => capnproto::CapType::List(element),
+                None => match hash_string(field, "type")? {
+                    Some(name) => capnproto::CapType::Named(name),
+                    // A generic Hash type the reference neither reads nor
+                    // writes.
+                    None => capnproto::CapType::Other,
+                },
+            };
+
+            let default_value = match hash_get(field, "default_value")? {
+                Some(value) => value_from_ruby(ruby, value)?,
+                None => crate::value::Value::Nil,
+            };
+
+            fields.push(capnproto::FieldDef {
+                name: hash_string(field, "name")?.unwrap_or_default(),
+                ordinal: hash_integer(field, "ordinal")?,
+                type_,
+                default_value,
+            });
+        }
+
+        structs.push(capnproto::StructDef {
+            name: hash_string(struct_def, "name")?.unwrap_or_default(),
+            fields,
+        });
+    }
+
+    let mut enums = Vec::new();
+    for enum_def in hash_array(hash, "enums")? {
+        let mut values = Vec::new();
+        if let Some(raw) = hash_get(enum_def, "values")? {
+            if let Some(pairs) = RHash::from_value(raw) {
+                pairs.foreach(|name: Value, ordinal: Value| {
+                    let name: String = magnus::TryConvert::try_convert(name)?;
+                    let ordinal: i128 = magnus::TryConvert::try_convert(ordinal)?;
+                    values.push((name, ordinal));
+                    Ok(magnus::r_hash::ForEach::Continue)
+                })?;
+            }
+        }
+
+        enums.push(capnproto::EnumDef {
+            name: hash_string(enum_def, "name")?.unwrap_or_default(),
+            values,
+        });
+    }
+
+    Ok(CapnprotoSchema { structs, enums })
+}
+
+// ---------------------------------------------------------------------------
+// Protocol Buffers binary (wire) format
+// ---------------------------------------------------------------------------
+
+/// `Parsers::Binary::WireFormatParser#parse`: the message's fields as an
+/// Array of `{"name" => ..., "value" => ...}` Hashes.
+fn parse_binary(data: RString, schema: RHash, message_type: Value) -> Result<RArray, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+
+    if data.is_empty() {
+        return Err(ruby_error(
+            &ruby,
+            EngineError::Argument("Binary data cannot be empty".to_string()),
+        ));
+    }
+
+    let schema = proto3_schema_from_ruby(&ruby, schema)?;
+    let message_type = optional_name(message_type)?;
+
+    let fields = WireFormatParser::new(&schema)
+        .parse(&data.to_bytes(), message_type.as_deref())
+        .map_err(|e| ruby_error(&ruby, e))?;
+
+    fields_to_ruby(&ruby, &fields)
+}
+
+/// `Serializers::BinarySerializer#serialize`: the wire bytes.
+fn serialize_binary(fields: RArray, schema: RHash, message_type: Value) -> Result<RString, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+
+    let schema = proto3_schema_from_ruby(&ruby, schema)?;
+    let message_type = optional_name(message_type)?;
+    let fields = fields_from_ruby(&ruby, fields)?;
+
+    let bytes = Proto3Serializer::new(&schema)
+        .serialize(&fields, message_type.as_deref())
+        .map_err(|e| ruby_error(&ruby, e))?;
+
+    Ok(ruby.enc_str_new(bytes.as_slice(), ruby.ascii8bit_encoding()))
+}
+
+// ---------------------------------------------------------------------------
+// FlatBuffers
+// ---------------------------------------------------------------------------
+
+/// `Parsers::Flatbuffers::BinaryParser#parse`: the root table as a Hash.
+fn parse_flatbuffers(data: RString, schema: RHash) -> Result<Value, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+
+    if data.is_empty() {
+        return Err(ruby_error(
+            &ruby,
+            EngineError::Argument("Binary data cannot be empty".to_string()),
+        ));
+    }
+
+    let schema = flatbuffers_schema_from_ruby(schema)?;
+
+    let value = FlatbuffersParser::new(&schema)
+        .parse(&data.to_bytes())
+        .map_err(|e| ruby_error(&ruby, e))?;
+
+    value_to_ruby(&ruby, &value)
+}
+
+/// `Serializers::Flatbuffers::BinarySerializer#serialize`: the buffer.
+fn serialize_flatbuffers(data: RHash, schema: RHash) -> Result<RString, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+
+    if data.is_nil() {
+        return Err(ruby_error(
+            &ruby,
+            EngineError::Argument("Data cannot be nil".to_string()),
+        ));
+    }
+
+    let schema = flatbuffers_schema_from_ruby(schema)?;
+    let data = map_from_ruby(&ruby, data)?;
+
+    let bytes = FlatbuffersSerializer::new(&schema)
+        .serialize(&data)
+        .map_err(|e| ruby_error(&ruby, e))?;
+
+    Ok(ruby.enc_str_new(bytes.as_slice(), ruby.ascii8bit_encoding()))
+}
+
+// ---------------------------------------------------------------------------
+// Cap'n Proto
+// ---------------------------------------------------------------------------
+
+/// `Parsers::Capnproto::BinaryParser#parse`: the root struct as a Hash
+/// with Symbol keys.
+fn parse_capnproto(data: RString, schema: RHash, root_type: Value) -> Result<Value, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+
+    let schema = capnproto_schema_from_ruby(&ruby, schema)?;
+    let root_type = optional_name(root_type)?;
+
+    let value = CapnprotoParser::new(&schema)
+        .parse(&data.to_bytes(), root_type.as_deref())
+        .map_err(|e| ruby_error(&ruby, e))?;
+
+    value_to_ruby(&ruby, &value)
+}
+
+/// `Serializers::Capnproto::BinarySerializer#serialize`: the segments.
+fn serialize_capnproto(data: RHash, schema: RHash, root_type: Value) -> Result<RString, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+
+    let schema = capnproto_schema_from_ruby(&ruby, schema)?;
+    let root_type = optional_name(root_type)?;
+    let data = map_from_ruby(&ruby, data)?;
+
+    let bytes = CapnprotoSerializer::new(&schema)
+        .serialize(&data, root_type.as_deref())
+        .map_err(|e| ruby_error(&ruby, e))?;
+
+    Ok(ruby.enc_str_new(bytes.as_slice(), ruby.ascii8bit_encoding()))
+}
+
+// ---------------------------------------------------------------------------
+// Validators
+// ---------------------------------------------------------------------------
+
+/// `Validators::SchemaValidator#validate`: the list of errors.
+fn validate_schema(fields: RArray, schema: RHash, message_type: Value) -> Result<RArray, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+
+    let schema = proto3_schema_from_ruby(&ruby, schema)?;
+    let message_type = optional_name(message_type)?;
+    let fields = fields_from_ruby(&ruby, fields)?;
+
+    let errors = SchemaValidator::new(&schema)
+        .validate(&fields, message_type.as_deref())
+        .map_err(|e| ruby_error(&ruby, e))?;
+
+    let array = ruby.ary_new_capa(errors.len());
+    for error in &errors {
+        array.push(ruby.str_new(error.as_str()))?;
+    }
+
+    Ok(array)
+}
+
+/// `Validators::TypeValidator.validate_field`: `true`, or a
+/// `Unibuf::TypeValidationError`.
+fn validate_field_type(name: RString, value: Value, expected_type: Value) -> Result<Value, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+
+    let name = name.to_string()?;
+    let value = value_from_ruby(&ruby, value)?;
+    // `VALID_TYPES[expected_type]` takes any Ruby object; a non-Symbol
+    // reaches the unknown-type branch under its own `to_s`.
+    let expected_type = match magnus::Symbol::from_value(expected_type) {
+        Some(symbol) => symbol.name()?.to_string(),
+        None => {
+            let text: RString = expected_type.funcall("to_s", ())?;
+            text.to_string()?
+        }
+    };
+
+    validators::validate_field_type(&name, &value, &expected_type)
+        .map_err(|e| ruby_error(&ruby, e))?;
+
+    Ok(ruby.qtrue().as_value())
+}
+
+/// `Validators::TypeValidator.validate_message`: the list of errors.
+fn validate_message_types(fields: RArray, type_schema: RHash) -> Result<RArray, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+
+    let fields = fields_from_ruby(&ruby, fields)?;
+    let type_schema = map_from_ruby(&ruby, type_schema)?;
+
+    let errors = validators::validate_message_types(&fields, &type_schema);
+    let array = ruby.ary_new_capa(errors.len());
+    for error in &errors {
+        array.push(ruby.str_new(error.as_str()))?;
+    }
+
+    Ok(array)
+}
+
+// ---------------------------------------------------------------------------
+// Module definition
+// ---------------------------------------------------------------------------
+
+#[magnus::init]
+fn init(ruby: &Ruby) -> Result<(), Error> {
+    // Idempotent: when the Ruby unibuf gem has already defined the
+    // module, the native surface lands under it as UNIBUF::Native.
+    let parent = ruby.define_module("Unibuf")?;
+    let module = parent.define_module("Native")?;
+    module.const_set("VERSION", ruby.str_new(ENGINE_VERSION))?;
+
+    module.define_module_function("parse_binary", function!(parse_binary, 3))?;
+    module.define_module_function("serialize_binary", function!(serialize_binary, 3))?;
+    module.define_module_function("parse_flatbuffers", function!(parse_flatbuffers, 2))?;
+    module.define_module_function("serialize_flatbuffers", function!(serialize_flatbuffers, 2))?;
+    module.define_module_function("parse_capnproto", function!(parse_capnproto, 3))?;
+    module.define_module_function("serialize_capnproto", function!(serialize_capnproto, 3))?;
+    module.define_module_function("validate_schema", function!(validate_schema, 3))?;
+    module.define_module_function("validate_field_type", function!(validate_field_type, 3))?;
+    module.define_module_function(
+        "validate_message_types",
+        function!(validate_message_types, 2),
+    )?;
+
+    Ok(())
+}

@@ -20,6 +20,15 @@ module Unibuf
                   "Root type '#{schema.root_type}' not found in schema"
           end
 
+          # Native engine fast path: the Rust serializer emits the same
+          # root offset + table + vtable + string-section layout.
+          if Native.available?
+            return Native.serialize_flatbuffers(
+              data,
+              NativeBridge.flatbuffers_schema(schema),
+            )
+          end
+
           # Manual buffer construction
           []
 

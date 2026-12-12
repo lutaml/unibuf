@@ -1,0 +1,10 @@
+# The crate is a Ruby cdylib: it resolves Ruby symbols from the host
+# process at load time, so every link must tolerate undefined symbols.
+# rb_sys passes the same flag for the rake-compiler builds; repeating it
+# here keeps `cargo test` linkable on macOS, where the engine's unit
+# tests run without a Ruby VM.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-Wl,-undefined,dynamic_lookup"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-Wl,-undefined,dynamic_lookup"]

@@ -35,6 +35,16 @@ module Unibuf
                   "Struct type not found: #{root_type}"
           end
 
+          # Native engine fast path: the Rust serializer emits the same
+          # word-aligned segments from the same data Hash.
+          if Native.available?
+            return Native.serialize_capnproto(
+              data,
+              NativeBridge.capnproto_schema(@schema),
+              root_type,
+            )
+          end
+
           # Allocate root pointer (1 word at position 0)
           @segment_builder.allocate(1)
 
