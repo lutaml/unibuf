@@ -20,8 +20,12 @@ jobs:
       - id: fetch
         uses: oxidize-rb/actions/fetch-ci-data@v1
         with:
+          # `only:` selects nothing in fetch-ci-data (the run log shows an
+          # empty "Selected Ruby versions" and the matrix job silently never
+          # materializes, failing the run). The fleet's working shape is
+          # `exclude: [head]` (see extract_ttc/cabriolet).
           stable-ruby-versions: |
-            only: [3.2, 3.3, 3.4, 4.0]
+            exclude: [head]
 
   ci:
     runs-on: ${{ matrix.os }}
