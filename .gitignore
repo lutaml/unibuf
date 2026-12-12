@@ -9,3 +9,17 @@
 
 # rspec failure tracking
 .rspec_status
+
+# Native extension build artifacts (rb-sys / rake-compiler)
+/target/
+ext/unibuf_native/target/
+ext/unibuf_native/pkg/
+ext/unibuf_native/mkmf.log
+ext/unibuf_native/Makefile
+/lib/unibuf/*.bundle
+/lib/unibuf/*.so
+/lib/unibuf/*.dylib
+# Cross-built platform gems stage one binary per Ruby ABI.
+/lib/unibuf/*/unibuf_native.*
+/tmp/
+/vendor/

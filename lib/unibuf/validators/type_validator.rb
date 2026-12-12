@@ -33,6 +33,12 @@ module Unibuf
         def validate_field(field, expected_type)
           return true if field.value.nil? # Allow nil for optional fields
 
+          # Native engine fast path: the Rust validator raises the same
+          # TypeValidationError for the same value and type.
+          if Native.available?
+            return Native.validate_field_type(field.name, field.value, expected_type)
+          end
+
           valid_classes = VALID_TYPES[expected_type]
           unless valid_classes
             raise TypeValidationError,
@@ -59,6 +65,15 @@ module Unibuf
         # @param schema [Hash] Type schema mapping field names to types
         # @return [Array<String>] List of validation errors
         def validate_message(message, schema = {})
+          # Native engine fast path: the Rust validator collects the same
+          # error strings from the flattened message.
+          if Native.available?
+            return Native.validate_message_types(
+              NativeBridge.message_fields(message),
+              schema,
+            )
+          end
+
           errors = []
 
           Array(message.fields).each do |field|

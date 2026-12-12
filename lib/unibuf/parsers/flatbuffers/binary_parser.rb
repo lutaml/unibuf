@@ -30,18 +30,27 @@ module Unibuf
             raise ArgumentError, "Binary data cannot be empty"
           end
 
-          @io = StringIO.new(binary_data)
-          @io.set_encoding(Encoding::BINARY)
-
-          # Read root object offset (first 4 bytes)
-          root_offset = read_uint32(0)
-
           # Read root table
           root_table_def = schema.find_table(schema.root_type)
           unless root_table_def
             raise ParseError,
                   "Root type '#{schema.root_type}' not found in schema"
           end
+
+          # Native engine fast path: the Rust parser returns the same Hash
+          # of present fields, in declaration order.
+          if Native.available?
+            return Native.parse_flatbuffers(
+              binary_data,
+              NativeBridge.flatbuffers_schema(schema),
+            )
+          end
+
+          @io = StringIO.new(binary_data)
+          @io.set_encoding(Encoding::BINARY)
+
+          # Read root object offset (first 4 bytes)
+          root_offset = read_uint32(0)
 
           read_table(root_offset, root_table_def)
         end

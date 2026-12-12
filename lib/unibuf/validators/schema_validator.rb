@@ -30,6 +30,16 @@ module Unibuf
       # @param message_type [String] Expected message type name
       # @return [Array<String>] List of validation errors
       def validate(message, message_type = nil)
+        # Native engine fast path: the Rust validator reports the same
+        # error strings, from the flattened message.
+        if Native.available?
+          return Native.validate_schema(
+            NativeBridge.message_fields(message),
+            NativeBridge.proto3_schema(schema),
+            message_type,
+          )
+        end
+
         errors = []
 
         # Find message definition

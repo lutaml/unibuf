@@ -2,11 +2,25 @@
 
 require "bundler/gem_tasks"
 require "rspec/core/rake_task"
+require "rubocop/rake_task"
+
+# The native Rust extension (unibuf_native): rake-compiler drives the
+# compile, and the cross-gem dock derives the native:<platform> tasks
+# from RUBY_TARGET (the parsanol flow).
+require "rb_sys/extensiontask"
+
+gemspec = Gem::Specification.load("unibuf.gemspec")
+
+RbSys::ExtensionTask.new("unibuf_native", gemspec) do |ext|
+  ext.lib_dir = "lib/unibuf"
+end
+
+desc "Build the source gem for the RUBY platform"
+task "gem:native:any" => %w[build]
 
 RSpec::Core::RakeTask.new(:spec)
 
-require "rubocop/rake_task"
-
 RuboCop::RakeTask.new
 
+# Default task runs spec and rubocop
 task default: %i[spec rubocop]

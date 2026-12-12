@@ -25,6 +25,16 @@ module Unibuf
         # @param root_type [String, nil] Root struct type name
         # @return [Hash] Parsed data
         def parse(data, root_type: nil)
+          # Native engine fast path: the Rust parser returns the same
+          # Symbol-keyed Hash the reference builds.
+          if Native.available?
+            return Native.parse_capnproto(
+              data,
+              NativeBridge.capnproto_schema(@schema),
+              root_type,
+            )
+          end
+
           @segment_reader = SegmentReader.new(data)
 
           # Root object is at segment 0, word 0
