@@ -35,7 +35,7 @@ Gem::Specification.new do |spec|
   spec.require_paths = ["lib"]
 
   # Runtime dependencies
-  spec.add_dependency "bindata", "~> 2.5"
+  spec.add_dependency "bindata", "~> 3.0.1"
   spec.add_dependency "lutaml", "~> 0.12.0"
   spec.add_dependency "parslet", "~> 2.0"
   spec.add_dependency "thor", "~> 1.4"
