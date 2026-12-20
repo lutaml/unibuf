@@ -36,7 +36,8 @@ mod value;
 use capnproto::{BinaryParser as CapnprotoParser, BinarySerializer as CapnprotoSerializer};
 use flatbuffers::{BinaryParser as FlatbuffersParser, BinarySerializer as FlatbuffersSerializer};
 use magnus::{
-    encoding::EncodingCapable, function, prelude::*, Error, RArray, RHash, RString, Ruby, Value,
+    encoding::EncodingCapable, function, method, prelude::*, typed_data::Obj, Error, Integer,
+    Module, RArray, RHash, RString, Ruby, Symbol, Value,
 };
 use proto3::{BinarySerializer as Proto3Serializer, Schema as Proto3Schema, WireFormatParser};
 use validators::SchemaValidator;
@@ -181,7 +182,7 @@ fn class_name_of(value: Value) -> Result<String, Error> {
     name.to_string()
 }
 
-/// Hand an engine value back to Ruby.
+/// Hand an engine value back to Ruby in the legacy Hash/Array/scalar shape.
 fn value_to_ruby(ruby: &Ruby, value: &crate::value::Value) -> Result<Value, Error> {
     Ok(match value {
         crate::value::Value::Nil => ruby.qnil().as_value(),
@@ -209,11 +210,9 @@ fn value_to_ruby(ruby: &Ruby, value: &crate::value::Value) -> Result<Value, Erro
             array.as_value()
         }
         crate::value::Value::Map(map) => hash_to_ruby(ruby, map)?.as_value(),
-        // A nested message reaches Ruby as the `{"fields" => [...]}` Hash
-        // the reference builds.
         crate::value::Value::Message(fields) => {
             let hash = ruby.hash_new();
-            hash.aset("fields", fields_to_ruby(ruby, fields)?)?;
+            hash.aset("fields", fields_to_legacy_ruby(ruby, fields)?)?;
             hash.as_value()
         }
         crate::value::Value::Other(name) => {
@@ -240,9 +239,8 @@ fn hash_to_ruby(ruby: &Ruby, map: &RbMap) -> Result<RHash, Error> {
     Ok(hash)
 }
 
-/// Build the `{"name" => ..., "value" => ...}` array the reference's
-/// `parse_fields` hands to `Models::Message`.
-fn fields_to_ruby(ruby: &Ruby, fields: &[Field]) -> Result<RArray, Error> {
+/// Build the legacy `{"name" => ..., "value" => ...}` array.
+fn fields_to_legacy_ruby(ruby: &Ruby, fields: &[Field]) -> Result<RArray, Error> {
     let array = ruby.ary_new_capa(fields.len());
 
     for field in fields {
@@ -252,6 +250,378 @@ fn fields_to_ruby(ruby: &Ruby, fields: &[Field]) -> Result<RArray, Error> {
         array.push(hash)?;
     }
 
+    Ok(array)
+}
+
+// ---------------------------------------------------------------------------
+// Typed value objects
+// ---------------------------------------------------------------------------
+
+/// `Unibuf::Native::Field` — a typed protocol field with `name` and `value`.
+#[magnus::wrap(class = "Unibuf::Native::Field", free_immediately)]
+pub(crate) struct FieldHandle {
+    field: Field,
+}
+
+impl FieldHandle {
+    fn name(&self) -> &str {
+        &self.field.name
+    }
+
+    fn value(ruby: &Ruby, this: &Self) -> Result<Value, Error> {
+        value_to_typed_ruby(ruby, &this.field.value)
+    }
+
+    fn message(&self) -> bool {
+        matches!(this_value(&self.field), crate::value::Value::Message(_))
+    }
+
+    fn map(&self) -> bool {
+        matches!(this_value(&self.field), crate::value::Value::Map(_))
+    }
+
+    fn list(&self) -> bool {
+        matches!(this_value(&self.field), crate::value::Value::Array(_))
+    }
+
+    fn scalar(&self) -> bool {
+        !self.message() && !self.map() && !self.list()
+    }
+
+    fn to_h(ruby: &Ruby, this: &Self) -> Result<RHash, Error> {
+        let hash = ruby.hash_new();
+        hash.aset("name", ruby.str_new(this.field.name.as_str()))?;
+        hash.aset("value", value_to_ruby(ruby, &this.field.value)?)?;
+        Ok(hash)
+    }
+
+    fn eq(&self, other: Value) -> bool {
+        match Obj::<Self>::try_convert(other) {
+            Ok(other) => self.field == other.field,
+            Err(_) => false,
+        }
+    }
+
+    fn hash_value(ruby: &Ruby, this: &Self) -> Result<Integer, Error> {
+        Self::to_h(ruby, this)?.funcall("hash", ())
+    }
+
+    fn inspect(&self) -> String {
+        format!("#<Unibuf::Native::Field name={:?}>", self.field.name)
+    }
+}
+
+fn this_value(field: &Field) -> &crate::value::Value {
+    &field.value
+}
+
+/// `Unibuf::Native::Message` — a recursively typed nested message.
+#[magnus::wrap(class = "Unibuf::Native::Message", free_immediately)]
+pub(crate) struct MessageHandle {
+    fields: Vec<Field>,
+}
+
+impl MessageHandle {
+    fn fields(ruby: &Ruby, this: &Self) -> Result<RArray, Error> {
+        let array = ruby.ary_new_capa(this.fields.len());
+        for field in &this.fields {
+            array.push(ruby.obj_wrap(FieldHandle {
+                field: field.clone(),
+            }))?;
+        }
+        Ok(array)
+    }
+
+    fn find_field(ruby: &Ruby, this: &Self, name: Value) -> Result<Value, Error> {
+        let name = value_name(ruby, name)?;
+        match this.fields.iter().find(|field| field.name == name) {
+            Some(field) => Ok(ruby
+                .obj_wrap(FieldHandle {
+                    field: field.clone(),
+                })
+                .as_value()),
+            None => Ok(ruby.qnil().as_value()),
+        }
+    }
+
+    fn field_names(ruby: &Ruby, this: &Self) -> Result<RArray, Error> {
+        let array = ruby.ary_new_capa(this.fields.len());
+        for field in &this.fields {
+            array.push(ruby.str_new(field.name.as_str()))?;
+        }
+        Ok(array)
+    }
+
+    fn empty(&self) -> bool {
+        self.fields.is_empty()
+    }
+
+    fn length(ruby: &Ruby, this: &Self) -> Value {
+        ruby.integer_from_u64(this.fields.len() as u64).as_value()
+    }
+
+    fn to_h(ruby: &Ruby, this: &Self) -> Result<RHash, Error> {
+        let hash = ruby.hash_new();
+        hash.aset("fields", fields_to_legacy_ruby(ruby, &this.fields)?)?;
+        Ok(hash)
+    }
+
+    fn eq(&self, other: Value) -> bool {
+        match Obj::<Self>::try_convert(other) {
+            Ok(other) => self.fields == other.fields,
+            Err(_) => false,
+        }
+    }
+
+    fn hash_value(ruby: &Ruby, this: &Self) -> Result<Integer, Error> {
+        Self::to_h(ruby, this)?.funcall("hash", ())
+    }
+
+    fn inspect(&self) -> String {
+        format!("#<Unibuf::Native::Message fields={}>", self.fields.len())
+    }
+}
+
+/// `Unibuf::Native::MapEntry` — one typed key/value entry in a MapValue.
+#[magnus::wrap(class = "Unibuf::Native::MapEntry", free_immediately)]
+pub(crate) struct MapEntryHandle {
+    key: MapKey,
+    value: crate::value::Value,
+}
+
+impl MapEntryHandle {
+    fn key(ruby: &Ruby, this: &Self) -> Value {
+        match &this.key {
+            MapKey::Str(name) => ruby.str_new(name).as_value(),
+            MapKey::Symbol(name) => ruby.to_symbol(name.as_str()).as_value(),
+        }
+    }
+
+    fn value(ruby: &Ruby, this: &Self) -> Result<Value, Error> {
+        value_to_typed_ruby(ruby, &this.value)
+    }
+
+    fn eq(&self, other: Value) -> bool {
+        match Obj::<Self>::try_convert(other) {
+            Ok(other) => self.key == other.key && self.value == other.value,
+            Err(_) => false,
+        }
+    }
+
+    fn hash_value(ruby: &Ruby, this: &Self) -> Result<Integer, Error> {
+        let pair = ruby.ary_new_capa(2);
+        pair.push(Self::key(ruby, this))?;
+        pair.push(Self::value(ruby, this)?)?;
+        pair.funcall("hash", ())
+    }
+
+    fn inspect(&self) -> String {
+        format!("#<Unibuf::Native::MapEntry key={:?}>", self.key.name())
+    }
+}
+
+/// `Unibuf::Native::MapValue` — a typed ordered map with key-kind-preserving
+/// entries (String or Symbol keys).
+#[magnus::wrap(class = "Unibuf::Native::MapValue", free_immediately)]
+pub(crate) struct MapValueHandle {
+    map: RbMap,
+}
+
+impl MapValueHandle {
+    fn entries(ruby: &Ruby, this: &Self) -> Result<RArray, Error> {
+        let array = ruby.ary_new_capa(this.map.entries.len());
+        for (key, value) in this.map.iter() {
+            array.push(ruby.obj_wrap(MapEntryHandle {
+                key: key.clone(),
+                value: value.clone(),
+            }))?;
+        }
+        Ok(array)
+    }
+
+    fn keys(ruby: &Ruby, this: &Self) -> Result<RArray, Error> {
+        let array = ruby.ary_new_capa(this.map.entries.len());
+        for (key, _) in this.map.iter() {
+            let key_value = match key {
+                MapKey::Str(name) => ruby.str_new(name).as_value(),
+                MapKey::Symbol(name) => ruby.to_symbol(name.as_str()).as_value(),
+            };
+            array.push(key_value)?;
+        }
+        Ok(array)
+    }
+
+    fn values(ruby: &Ruby, this: &Self) -> Result<RArray, Error> {
+        let array = ruby.ary_new_capa(this.map.entries.len());
+        for (_, value) in this.map.iter() {
+            array.push(value_to_typed_ruby(ruby, value)?)?;
+        }
+        Ok(array)
+    }
+
+    fn empty(&self) -> bool {
+        self.map.entries.is_empty()
+    }
+
+    fn length(ruby: &Ruby, this: &Self) -> Value {
+        ruby.integer_from_u64(this.map.entries.len() as u64)
+            .as_value()
+    }
+
+    fn lookup(ruby: &Ruby, map: &RbMap, key: Value) -> Result<Option<Value>, Error> {
+        let value = if let Some(symbol) = Symbol::from_value(key) {
+            let name = symbol.name().map_err(|_| {
+                ruby_error(
+                    ruby,
+                    EngineError::Type("key is not valid UTF-8".to_string()),
+                )
+            })?;
+            map.get_sym(name.as_ref())
+        } else {
+            let name = value_name(ruby, key)?;
+            map.get_str(&name)
+        };
+        match value {
+            Some(value) => Ok(Some(value_to_typed_ruby(ruby, value)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn get(ruby: &Ruby, this: &Self, key: Value) -> Result<Value, Error> {
+        match Self::lookup(ruby, &this.map, key)? {
+            Some(value) => Ok(value),
+            None => Ok(ruby.qnil().as_value()),
+        }
+    }
+
+    fn key_present(ruby: &Ruby, this: &Self, key: Value) -> Result<bool, Error> {
+        if let Some(symbol) = Symbol::from_value(key) {
+            let name = symbol.name().map_err(|_| {
+                ruby_error(
+                    ruby,
+                    EngineError::Type("key is not valid UTF-8".to_string()),
+                )
+            })?;
+            return Ok(this.map.get_sym(name.as_ref()).is_some());
+        }
+        let name = value_name(ruby, key)?;
+        Ok(this.map.get_str(&name).is_some())
+    }
+
+    fn to_h(ruby: &Ruby, this: &Self) -> Result<RHash, Error> {
+        hash_to_ruby(ruby, &this.map)
+    }
+
+    fn eq(&self, other: Value) -> bool {
+        match Obj::<Self>::try_convert(other) {
+            Ok(other) => self.map == other.map,
+            Err(_) => false,
+        }
+    }
+
+    fn hash_value(ruby: &Ruby, this: &Self) -> Result<Integer, Error> {
+        Self::to_h(ruby, this)?.funcall("hash", ())
+    }
+
+    fn inspect(&self) -> String {
+        let names: Vec<String> = self
+            .map
+            .iter()
+            .map(|(key, _)| key.name().to_string())
+            .collect();
+        format!("#<Unibuf::Native::MapValue keys={names:?}>")
+    }
+
+    fn method_missing(ruby: &Ruby, this: &Self, args: &[Value]) -> Result<Value, Error> {
+        let Some(name_value) = args.first().copied() else {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                "method name is required",
+            ));
+        };
+        let name = value_name(ruby, name_value)?;
+        let found = this.map.get_str(&name).or_else(|| this.map.get_sym(&name));
+        match found {
+            Some(value) => value_to_typed_ruby(ruby, value),
+            None => Err(Error::new(
+                ruby.exception_no_method_error(),
+                format!("undefined method `{name}` for {}", Self::inspect(this)),
+            )),
+        }
+    }
+
+    fn respond_to_missing(ruby: &Ruby, this: &Self, args: &[Value]) -> Result<bool, Error> {
+        let Some(name_value) = args.first().copied() else {
+            return Ok(false);
+        };
+        let name = value_name(ruby, name_value)?;
+        Ok(this.map.get_str(&name).is_some() || this.map.get_sym(&name).is_some())
+    }
+}
+
+fn value_name(ruby: &Ruby, value: Value) -> Result<String, Error> {
+    if let Some(text) = RString::from_value(value) {
+        return text.to_string().map_err(|_| {
+            ruby_error(
+                ruby,
+                EngineError::Type("name is not valid UTF-8".to_string()),
+            )
+        });
+    }
+    if let Some(symbol) = Symbol::from_value(value) {
+        return symbol.name().map(|name| name.into_owned()).map_err(|_| {
+            ruby_error(
+                ruby,
+                EngineError::Type("name is not valid UTF-8".to_string()),
+            )
+        });
+    }
+    Err(ruby_error(
+        ruby,
+        EngineError::Type("name must be a String or Symbol".to_string()),
+    ))
+}
+
+/// Hand an engine value back to Ruby as a typed object tree.
+fn value_to_typed_ruby(ruby: &Ruby, value: &crate::value::Value) -> Result<Value, Error> {
+    Ok(match value {
+        crate::value::Value::Nil
+        | crate::value::Value::Bool(_)
+        | crate::value::Value::Int(_)
+        | crate::value::Value::Float(_)
+        | crate::value::Value::Str(_, _)
+        | crate::value::Value::Symbol(_) => value_to_ruby(ruby, value)?,
+        crate::value::Value::Array(items) => {
+            let array = ruby.ary_new_capa(items.len());
+            for item in items {
+                array.push(value_to_typed_ruby(ruby, item)?)?;
+            }
+            array.as_value()
+        }
+        crate::value::Value::Map(map) => ruby
+            .obj_wrap(MapValueHandle { map: map.clone() })
+            .as_value(),
+        crate::value::Value::Message(fields) => ruby
+            .obj_wrap(MessageHandle {
+                fields: fields.clone(),
+            })
+            .as_value(),
+        crate::value::Value::Other(name) => {
+            return Err(Error::new(
+                ruby.exception_type_error(),
+                format!("cannot return an instance of {name} to Ruby"),
+            ))
+        }
+    })
+}
+
+fn fields_to_typed_ruby(ruby: &Ruby, fields: &[Field]) -> Result<RArray, Error> {
+    let array = ruby.ary_new_capa(fields.len());
+    for field in fields {
+        array.push(ruby.obj_wrap(FieldHandle {
+            field: field.clone(),
+        }))?;
+    }
     Ok(array)
 }
 
@@ -539,7 +909,7 @@ fn parse_binary(data: RString, schema: RHash, message_type: Value) -> Result<RAr
         .parse(&data.to_bytes(), message_type.as_deref())
         .map_err(|e| ruby_error(&ruby, e))?;
 
-    fields_to_ruby(&ruby, &fields)
+    fields_to_typed_ruby(&ruby, &fields)
 }
 
 /// `Serializers::BinarySerializer#serialize`: the wire bytes.
@@ -578,7 +948,7 @@ fn parse_flatbuffers(data: RString, schema: RHash) -> Result<Value, Error> {
         .parse(&data.to_bytes())
         .map_err(|e| ruby_error(&ruby, e))?;
 
-    value_to_ruby(&ruby, &value)
+    value_to_typed_ruby(&ruby, &value)
 }
 
 /// `Serializers::Flatbuffers::BinarySerializer#serialize`: the buffer.
@@ -618,7 +988,7 @@ fn parse_capnproto(data: RString, schema: RHash, root_type: Value) -> Result<Val
         .parse(&data.to_bytes(), root_type.as_deref())
         .map_err(|e| ruby_error(&ruby, e))?;
 
-    value_to_ruby(&ruby, &value)
+    value_to_typed_ruby(&ruby, &value)
 }
 
 /// `Serializers::Capnproto::BinarySerializer#serialize`: the segments.
@@ -722,6 +1092,73 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_module_function(
         "validate_message_types",
         function!(validate_message_types, 2),
+    )?;
+
+    let field = module.define_class("Field", ruby.class_object())?;
+    field.undef_default_alloc_func();
+    field.define_method("name", method!(FieldHandle::name, 0))?;
+    field.define_method("value", method!(FieldHandle::value, 0))?;
+    field.define_method("message?", method!(FieldHandle::message, 0))?;
+    field.define_method("map?", method!(FieldHandle::map, 0))?;
+    field.define_method("list?", method!(FieldHandle::list, 0))?;
+    field.define_method("scalar?", method!(FieldHandle::scalar, 0))?;
+    field.define_method("to_h", method!(FieldHandle::to_h, 0))?;
+    field.define_method("==", method!(FieldHandle::eq, 1))?;
+    field.define_method("eql?", method!(FieldHandle::eq, 1))?;
+    field.define_method("hash", method!(FieldHandle::hash_value, 0))?;
+    field.define_method("to_s", method!(FieldHandle::inspect, 0))?;
+    field.define_method("inspect", method!(FieldHandle::inspect, 0))?;
+
+    let message = module.define_class("Message", ruby.class_object())?;
+    message.undef_default_alloc_func();
+    message.define_method("fields", method!(MessageHandle::fields, 0))?;
+    message.define_method("find_field", method!(MessageHandle::find_field, 1))?;
+    message.define_method("field_names", method!(MessageHandle::field_names, 0))?;
+    message.define_method("empty?", method!(MessageHandle::empty, 0))?;
+    message.define_method("length", method!(MessageHandle::length, 0))?;
+    message.define_method("size", method!(MessageHandle::length, 0))?;
+    message.define_method("to_h", method!(MessageHandle::to_h, 0))?;
+    message.define_method("==", method!(MessageHandle::eq, 1))?;
+    message.define_method("eql?", method!(MessageHandle::eq, 1))?;
+    message.define_method("hash", method!(MessageHandle::hash_value, 0))?;
+    message.define_method("to_s", method!(MessageHandle::inspect, 0))?;
+    message.define_method("inspect", method!(MessageHandle::inspect, 0))?;
+
+    let map_entry = module.define_class("MapEntry", ruby.class_object())?;
+    map_entry.undef_default_alloc_func();
+    map_entry.define_method("key", method!(MapEntryHandle::key, 0))?;
+    map_entry.define_method("value", method!(MapEntryHandle::value, 0))?;
+    map_entry.define_method("==", method!(MapEntryHandle::eq, 1))?;
+    map_entry.define_method("eql?", method!(MapEntryHandle::eq, 1))?;
+    map_entry.define_method("hash", method!(MapEntryHandle::hash_value, 0))?;
+    map_entry.define_method("to_s", method!(MapEntryHandle::inspect, 0))?;
+    map_entry.define_method("inspect", method!(MapEntryHandle::inspect, 0))?;
+
+    let map_value = module.define_class("MapValue", ruby.class_object())?;
+    map_value.undef_default_alloc_func();
+    map_value.define_method("entries", method!(MapValueHandle::entries, 0))?;
+    map_value.define_method("keys", method!(MapValueHandle::keys, 0))?;
+    map_value.define_method("values", method!(MapValueHandle::values, 0))?;
+    map_value.define_method("empty?", method!(MapValueHandle::empty, 0))?;
+    map_value.define_method("length", method!(MapValueHandle::length, 0))?;
+    map_value.define_method("size", method!(MapValueHandle::length, 0))?;
+    map_value.define_method("get", method!(MapValueHandle::get, 1))?;
+    map_value.define_method("[]", method!(MapValueHandle::get, 1))?;
+    map_value.define_method("key?", method!(MapValueHandle::key_present, 1))?;
+    map_value.define_method("include?", method!(MapValueHandle::key_present, 1))?;
+    map_value.define_method("to_h", method!(MapValueHandle::to_h, 0))?;
+    map_value.define_method("==", method!(MapValueHandle::eq, 1))?;
+    map_value.define_method("eql?", method!(MapValueHandle::eq, 1))?;
+    map_value.define_method("hash", method!(MapValueHandle::hash_value, 0))?;
+    map_value.define_method("to_s", method!(MapValueHandle::inspect, 0))?;
+    map_value.define_method("inspect", method!(MapValueHandle::inspect, 0))?;
+    map_value.define_method(
+        "method_missing",
+        method!(MapValueHandle::method_missing, -1),
+    )?;
+    map_value.define_method(
+        "respond_to_missing?",
+        method!(MapValueHandle::respond_to_missing, -1),
     )?;
 
     Ok(())

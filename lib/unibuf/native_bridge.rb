@@ -12,6 +12,26 @@ module Unibuf
   module NativeBridge
     module_function
 
+    # Convert a typed native value (Unibuf::Native::Field/Message/MapValue)
+    # back to the plain Ruby Hash/Array shape the public models consume.
+    # Typed accessors are used at the boundary; only `to_h` materializes
+    # the legacy Hash shape.
+    #
+    # @param value [Object] a value returned by the native tier
+    # @return [Object] the legacy Ruby value
+    def native_value(value)
+      case value
+      when Array
+        value.map { |item| native_value(item) }
+      when Unibuf::Native::Field
+        { "name" => value.name, "value" => native_value(value.value) }
+      when Unibuf::Native::Message, Unibuf::Native::MapValue
+        value.to_h
+      else
+        value
+      end
+    end
+
     # ===== Messages =====
 
     # Flatten a message for the engine: one `[name, value, nested]` triple

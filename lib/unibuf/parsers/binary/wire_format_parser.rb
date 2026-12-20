@@ -42,9 +42,9 @@ module Unibuf
           end
 
           begin
-            # Native engine fast path: the Rust parser returns the same
-            # `{"name" => ..., "value" => ...}` field list, so the model
-            # wrapping stays on this side of the boundary.
+            # Native engine fast path: the Rust parser returns typed
+            # `Unibuf::Native::Field` objects; hydrate Models::Message from
+            # their accessors without String-key access at the boundary.
             if Native.available?
               fields = Native.parse_binary(
                 binary_data,
@@ -52,7 +52,14 @@ module Unibuf
                 message_type,
               )
 
-              return Models::Message.new("fields" => fields)
+              return Models::Message.new(
+                "fields" => fields.map do |field|
+                  {
+                    "name" => field.name,
+                    "value" => NativeBridge.native_value(field.value),
+                  }
+                end,
+              )
             end
 
             # Parse fields from binary

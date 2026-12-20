@@ -37,12 +37,14 @@ module Unibuf
                   "Root type '#{schema.root_type}' not found in schema"
           end
 
-          # Native engine fast path: the Rust parser returns the same Hash
-          # of present fields, in declaration order.
+          # Native engine fast path: the Rust parser returns a typed
+          # Unibuf::Native::MapValue of present fields, in declaration order.
           if Native.available?
-            return Native.parse_flatbuffers(
-              binary_data,
-              NativeBridge.flatbuffers_schema(schema),
+            return NativeBridge.native_value(
+              Native.parse_flatbuffers(
+                binary_data,
+                NativeBridge.flatbuffers_schema(schema),
+              ),
             )
           end
 

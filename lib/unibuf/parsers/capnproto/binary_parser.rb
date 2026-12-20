@@ -25,13 +25,15 @@ module Unibuf
         # @param root_type [String, nil] Root struct type name
         # @return [Hash] Parsed data
         def parse(data, root_type: nil)
-          # Native engine fast path: the Rust parser returns the same
-          # Symbol-keyed Hash the reference builds.
+          # Native engine fast path: the Rust parser returns a typed
+          # Unibuf::Native::MapValue preserving the Symbol-keyed shape.
           if Native.available?
-            return Native.parse_capnproto(
-              data,
-              NativeBridge.capnproto_schema(@schema),
-              root_type,
+            return NativeBridge.native_value(
+              Native.parse_capnproto(
+                data,
+                NativeBridge.capnproto_schema(@schema),
+                root_type,
+              ),
             )
           end
 
