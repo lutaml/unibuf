@@ -581,6 +581,43 @@ unibuf schema schema.proto
 unibuf schema schema.proto --format json
 ----
 
+== Native engine tier
+
+On CRuby, the binary parsers, serializers, and validators route through the
+bundled Rust extension (`UNIBUF::Native`, with pure-Ruby fallbacks). The
+native parse entry points return typed value objects rather than bare
+Hashes:
+
+[source,ruby]
+----
+fields = Unibuf::Native.parse_binary(
+  binary_data,
+  Unibuf::NativeBridge.proto3_schema(schema),
+  "MessageType"
+)
+fields.each do |field|
+  puts "#{field.name} = #{field.value.inspect}"
+  puts field.value.field_names if field.message?
+end
+
+table = Unibuf::Native.parse_flatbuffers(bytes, schema_descriptor)
+puts table.name # typed accessor; table.keys / table.values / table.entries
+----
+
+* `Unibuf::Native::Field` — `name`, `value`, `message?`, `map?`, `list?`,
+  `scalar?`, `to_h`.
+* `Unibuf::Native::Message` — `fields` (Array of `Field`), `find_field`,
+  `field_names`, `empty?`, `length`, `to_h`.
+* `Unibuf::Native::MapValue` — ordered typed map with `entries` (Array of
+  `MapEntry`), `keys`, `values`, `get`/`[]`, `key?`, dynamic field readers,
+  and `to_h`; `MapValue`/`Message` values nest recursively.
+* `Unibuf::Native::MapEntry` — `key` (preserving String/Symbol key kind) and
+  `value`.
+
+All typed objects implement `==`/`eql?`/`hash`, `inspect`, and `to_h` (the
+legacy Hash shape). The high-level `Unibuf.parse_*` and parser classes still
+return `Models::Message` and the legacy Hash shapes for compatibility.
+
 == Architecture
 
 === Component hierarchy
