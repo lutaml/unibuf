@@ -39,3 +39,9 @@ module Unibuf
     end
   end
 end
+
+# Surface the native entry points as soon as Unibuf::Native is referenced:
+# require "unibuf" only autoloads this file, and callers expect
+# Unibuf::Native.parse_binary (etc.) to be available without first calling
+# available?.
+Unibuf::Native.available?

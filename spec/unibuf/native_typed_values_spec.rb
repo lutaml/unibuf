@@ -195,6 +195,14 @@ RSpec.describe Unibuf::Native do
     )
   end
 
+  it "loads the native entry points when Unibuf::Native is first referenced" do
+    lib = File.expand_path("../../lib", __dir__)
+    script = 'require "unibuf"; print Unibuf::Native.respond_to?(:parse_binary)'
+    output = IO.popen([RbConfig.ruby, "-I#{lib}", "-e", script], &:read)
+
+    expect(output).to eq("true")
+  end
+
   it "keeps the public parser wrapper on the legacy Hash shape" do
     schema, bytes = capnproto_fixture
     parsed = Unibuf::Parsers::Capnproto::BinaryParser.new(schema)
