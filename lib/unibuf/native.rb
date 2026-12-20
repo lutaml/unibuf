@@ -27,9 +27,9 @@ module Unibuf
           # installs compile a single binary directly under lib/unibuf/.
           begin
             abi = RUBY_VERSION.split(".")[0, 2].join(".")
-            require "unibuf/#{abi}/unibuf_native"
+            require_relative "#{abi}/unibuf_native"
           rescue LoadError
-            require "unibuf/unibuf_native"
+            require_relative "unibuf_native"
           end
           defined?(Unibuf::Native::VERSION) ? true : false
         rescue LoadError
