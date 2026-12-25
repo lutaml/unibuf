@@ -1,0 +1,66 @@
+---
+name: Diagnose cross gem
+
+# Temporary diagnostic lane: reproduces one failing cross-gem build with the
+# dock command run directly, so the build output can be captured and echoed
+# back as annotations. Delete this workflow once the failure is understood.
+
+on:
+  push:
+    branches: ["cross-gem/diagnose-ruby41"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby-platform: [aarch64-linux, x64-mingw-ucrt, arm64-darwin]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+
+      - name: Install rb_sys
+        run: gem install rb_sys --no-document
+
+      - name: Print the dock rubies
+        continue-on-error: true
+        run: |
+          set -x
+          docker run --rm rbsys/${{ matrix.ruby-platform }}:docker-rake-compiler-dock-1.13 bash -lc 'ls /usr/local/rake-compiler-dock 2>/dev/null; ls -d /usr/local/ruby* 2>/dev/null; echo RUBY_CC_VERSION=$RUBY_CC_VERSION; ruby --version' 2>&1 | tail -30
+
+      - name: Build gem (captured)
+        continue-on-error: true
+        env:
+          RUBY_CC_VERSION: "4.1.0:4.0.7:3.4.11:3.3.12:3.2.11"
+        run: |
+          set -o pipefail
+          rb-sys-dock --platform "${{ matrix.ruby-platform }}" --directory . --tag docker-rake-compiler-dock-1.13 --build 2>&1 | tee /tmp/build.log
+          echo "exit=$?"
+
+      - name: Surface the tail as annotations
+        if: always()
+        run: |
+          echo "== last 60 lines =="
+          tail -60 /tmp/build.log
+          echo "== error-ish lines =="
+          grep -nE 'error(\[|:|\b)|Error|failed|panicked|No such|not found|cannot|undefined' /tmp/build.log | tail -40 > /tmp/errs.txt || true
+          python3 - <<'PY'
+            import urllib.parse
+            lines = open('/tmp/build.log', errors='replace').read().splitlines()
+            errs = [l for l in lines if any(k in l for k in ('error', 'Error', 'failed', 'panicked', 'No such', 'not found'))]
+            chunk = lines[-45:]
+            def emit(label, ls):
+                body = "\n".join(ls)[:3500]
+                print(f"::error title={label}::{urllib.parse.quote(body)}")
+            emit("tail", chunk)
+            if errs:
+                emit("errors", errs[-25:])
+          PY
