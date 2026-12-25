@@ -395,13 +395,22 @@ jobs:
           gem install pkg/unibuf-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
-  # The Ruby 4.1 gate: the gems this run publishes admit 4.1, so prove the
-  # 4.1 extension loads and round-trips before the publish step runs. The
-  # other legs install the same artifact on older Rubies and cannot catch a
-  # gem that is only *labelled* 4.1-compatible.
+  # The Ruby 4.1 leg: the gems this run publishes admit 4.1, and this installs
+  # the artifact on 4.1 and runs the installed-gem suite. The other legs run
+  # older Rubies and cannot catch a gem that is only *labelled* 4.1-compatible.
+  #
+  # Informational for now, by owner decision: the rake-compiler-dock 1.13 image
+  # carries Ruby 4.1.0-preview1, while ruby/setup-ruby resolves "4.1" to the
+  # newer preview, whose ABI gate rejects a binary built against preview1's
+  # headers (parsanol/parsanol#701). The leg therefore cannot pass until an
+  # rbsys image carries a final 4.1.0. Shipping the 4.1 legs anyway is the
+  # accepted trade (lutaml/support#6 tracks the exposure), so the leg stays
+  # visible here without blocking the publish; every other smoke leg is
+  # required.
   smoke-linux-ruby41:
     name: Smoke test Linux x86_64 on Ruby 4.1
     needs: build
+    continue-on-error: true
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
