@@ -194,7 +194,7 @@ jobs:
           supported-ruby-platforms: |
             exclude: [x64-mingw32]
           stable-ruby-versions: |
-            only: [3.2, 3.3, 3.4, 4.0]
+            only: [3.2, 3.3, 3.4, 4.0, 4.1]
 
   build:
     name: Build native gems
@@ -214,6 +214,19 @@ jobs:
         with:
           ruby-version: "3.4"
 
+      # Ruby 4.1 platform gems: the rb-sys we lock (0.9.130) pins
+      # rake-compiler-dock 1.12.0, whose cross-ruby map and image carry no Ruby
+      # 4.1, so the `ruby-versions:` input cannot name it ("No matching ruby
+      # version for requirement: = 4.1"). The rake-compiler-dock 1.13 image is
+      # published under the `docker-rake-compiler-dock-1.13` tag in the rbsys
+      # repositories and carries 4.1.0. Select it with `tag:`, and pass its ruby
+      # set through RUBY_CC_VERSION, which rb-sys-dock reads directly when
+      # `ruby-versions:` is omitted (the input's own resolver reads the pinned
+      # 1.12.0 map and rejects 4.1). rake-compiler derives a platform gem's
+      # required_ruby_version from this list, so the cap moves to `< 4.2.dev`
+      # and a Ruby 4.1 install resolves the prebuilt gem instead of compiling
+      # the extension from source. Drop this once a stable rb-sys ships a
+      # 4.1-capable dock.
       - uses: oxidize-rb/actions/cross-gem@v1.5.0
         id: cross-gem
         env:
@@ -221,9 +234,10 @@ jobs:
           # toolchains for the musl platforms are not built against; the
           # full-matrix release (fontisan) disables it for those platforms.
           RUSTFLAGS: ${{ contains(matrix.ruby-platform, 'musl') && '-C target-feature=-crt-static' || '' }}
+          RUBY_CC_VERSION: "4.1.0:4.0.7:3.4.11:3.3.12:3.2.11"
         with:
           platform: ${{ matrix.ruby-platform }}
-          ruby-versions: "3.2,3.3,3.4,4.0"
+          tag: "docker-rake-compiler-dock-1.13"
       - uses: actions/upload-artifact@v4
         with:
           name: cross-gem-${{ matrix.ruby-platform }}
@@ -356,6 +370,31 @@ jobs:
           gem install pkg/unibuf-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
+  # The Ruby 4.1 gate: the gems this run publishes admit 4.1, so prove the
+  # 4.1 extension loads and round-trips before the publish step runs. The
+  # other legs install the same artifact on older Rubies and cannot catch a
+  # gem that is only *labelled* 4.1-compatible.
+  smoke-linux-ruby41:
+    name: Smoke test Linux x86_64 on Ruby 4.1
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.1"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-gem-x86_64-linux
+          path: pkg/
+
+      - name: Install and test gem
+        run: |
+          gem install pkg/unibuf-*.gem --verbose
+          ruby .github/scripts/test_installed_gem.rb
+
   # The lib-only x64-mingw32 stub: the newest x64-mingw32 Ruby is 3.0,
   # outside the cross-gem ABI set (3.2+), so the platform matrix stays
   # resolver-complete with a pure-Ruby gem (no extension).
@@ -386,7 +425,7 @@ jobs:
 
   release:
     name: Release
-    needs: [prepare-version, build, stub-x64-mingw32, smoke-linux, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm]
+    needs: [prepare-version, build, stub-x64-mingw32, smoke-linux, smoke-linux-ruby41, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-arm]
     if: needs.prepare-version.outputs.release == 'true'
     runs-on: ubuntu-22.04
     steps:

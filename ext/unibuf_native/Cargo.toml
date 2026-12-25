@@ -13,3 +13,12 @@ crate-type = ["cdylib"]
 
 [dependencies]
 magnus = { version = "0.9", features = ["bytes"] }
+# magnus enables rb-sys's `stable-api` without the compiled fallback, and the
+# rb-sys release we lock (0.9.130) ships a Rust stable-API implementation per
+# Ruby version only up to 4.0. A Ruby 4.1 build therefore dies in rb-sys's
+# build script before it reaches our sources ("Stable API is needed but could
+# not find a candidate"). The compiled fallback compiles rb-sys's own C shim
+# for a Ruby version that has no Rust implementation yet; on every Ruby that
+# does have one (<= 4.0 today) the strategy stays the Rust implementation, so
+# this changes nothing for the rubies we already ship.
+rb-sys = { version = "=0.9.130", default-features = false, features = ["bindgen-rbimpls", "bindgen-deprecated-types", "stable-api", "stable-api-compiled-fallback"] }
