@@ -46,7 +46,7 @@ Gem::Specification.new do |spec|
 
   # Runtime dependencies
   spec.add_dependency "bindata", "~> 3.0.1"
-  spec.add_dependency "lutaml", "~> 0.12.0"
+  spec.add_dependency "lutaml", "~> 0.12.48"
   spec.add_dependency "parslet", "~> 2.0"
   spec.add_dependency "thor", "~> 1.4"
   # Build/runtime dependency of the native extension (extconf requires
