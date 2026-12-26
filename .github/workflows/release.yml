@@ -75,9 +75,14 @@ jobs:
       sha: ${{ steps.version.outputs.sha }}
       release: ${{ steps.version.outputs.release }}
     steps:
+      # The tag (and the bump branch) are pushed with the org PAT: GITHUB_TOKEN
+      # is refused when the tagged tree carries workflow changes ("refusing
+      # to allow a GitHub App to create or update workflow ... without
+      # `workflows` permission" — a scope GITHUB_TOKEN cannot be granted).
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          token: ${{ secrets.LUTAML_CI_PAT_TOKEN }}
 
       - uses: ruby/setup-ruby@v1
         with:
