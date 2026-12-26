@@ -53,14 +53,15 @@ permissions:
 # The cross-build image (unibuf#30), the same in gem-build.yml: the published
 # rbsys/*:docker-rake-compiler-dock-1.13 images carry the 4.1.0-preview1 cross
 # rubies (ABI 5), which Ruby 4.1.0 final (ABI 8) would load silently against a
-# superseded ABI; rake-compiler-dock 1.13.0.rc2 carries the preview2 cross
-# rubies (ABI 8). Each build job builds the oxidize-rb/rb-sys image recipe at
-# the pinned commit on that base (actions/rb-sys-dock-image). Switch
-# RB_SYS_DOCK_BASE to the stable 1.13.0 once rake-compiler/rake-compiler-dock#222
-# ships it. The Rust toolchain is pinned: 1.101.0 segfaults the x64-mingw-ucrt
-# extension (gem-build.yml has the detail).
+# superseded ABI; rake-compiler-dock 1.13.0 (released 2026-12-26,
+# rake-compiler/rake-compiler-dock#222) carries the Ruby 4.1.0 final cross
+# rubies. Each build job builds the oxidize-rb/rb-sys image recipe at the
+# pinned commit on that base (actions/rb-sys-dock-image) because the rb_sys we
+# lock (0.9.130) still pins rake-compiler-dock 1.12.0 and publishes no 1.13
+# image of its own. The Rust toolchain is pinned: 1.101.0 segfaults the
+# x64-mingw-ucrt extension (gem-build.yml has the detail).
 env:
-  RB_SYS_DOCK_BASE: "1.13.0.rc2"
+  RB_SYS_DOCK_BASE: "1.13.0"
   RB_SYS_DOCK_RECIPE_REV: "89f7dd964034567155c3dbf9a296402058659a1e"
   RB_SYS_DOCK_RUST_TOOLCHAIN: "1.100.1"
 
@@ -431,10 +432,9 @@ jobs:
   # older Rubies and cannot catch a gem that is only *labelled* 4.1-compatible.
   #
   # Required since the re-cut (unibuf#30): the 4.1 leg is cross-built on the
-  # rake-compiler-dock 1.13.0.rc2 base, whose 4.1 cross ruby is 4.1.0-preview2
-  # — the ABI (8) Ruby 4.1.0 final declares — and ruby/setup-ruby resolves
-  # "4.1" to Ruby 4.1.0 final, whose ABI gate admits that binary. A failure
-  # here blocks the publish.
+  # rake-compiler-dock 1.13.0 base, whose 4.1 cross ruby is Ruby 4.1.0 final,
+  # and ruby/setup-ruby resolves "4.1" to Ruby 4.1.0 final. A failure here
+  # blocks the publish.
   smoke-linux-ruby41:
     name: Smoke test Linux x86_64 on Ruby 4.1
     needs: build
