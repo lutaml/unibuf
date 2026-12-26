@@ -94,8 +94,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.LUTAML_CI_PAT_TOKEN }}
         run: |
-          git config user.name "omnizip-ci"
-          git config user.email "omnizip@ribose.com"
+          # The bump commit carries the platform-native identity, the same
+          # as metanorma/ci's rubygems-release workflow; never a made-up
+          # name or address.
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
 
           if [ -z "${{ inputs.bump_type }}" ] || [ "${{ inputs.bump_type }}" = "skip" ]; then
             echo "release=true" >> $GITHUB_OUTPUT
@@ -343,8 +346,13 @@ jobs:
           gem install pkg/unibuf-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
+  # The macOS ARM64 leg runs on Ruby 4.1 (macOS x86_64 keeps 3.4): Ruby 4.1 on
+  # macOS was the one combination no installed-gem smoke covered, and it is
+  # where lutaml 0.12.47's 4.1 platform gem segfaulted on 4.1.0 final
+  # (lutaml/lutaml#1949). macOS runners are the scarce ones, so the existing
+  # leg moves to 4.1 rather than adding another.
   smoke-macos-arm:
-    name: Smoke test macOS ARM64
+    name: Smoke test macOS ARM64 (Ruby 4.1)
     needs: build
     runs-on: macos-15
     steps:
@@ -352,7 +360,7 @@ jobs:
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: "4.1"
 
       - uses: actions/download-artifact@v4
         with:

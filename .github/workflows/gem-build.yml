@@ -227,9 +227,10 @@ jobs:
           gem install pkg/unibuf-*.gem --verbose
           ruby .github/scripts/test_installed_gem.rb
 
-  # Smoke test macOS Apple Silicon gem
+  # Smoke test macOS Apple Silicon gem on Ruby 4.1 (the release.yml rationale:
+  # macOS + 4.1 is otherwise uncovered, and macOS runners are the scarce ones).
   smoke-macos-arm:
-    name: Smoke test macOS ARM64
+    name: Smoke test macOS ARM64 (Ruby 4.1)
     needs: native
     runs-on: macos-15
     steps:
@@ -237,7 +238,7 @@ jobs:
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.4"
+          ruby-version: "4.1"
 
       - uses: actions/download-artifact@v4
         with:
