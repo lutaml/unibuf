@@ -50,6 +50,20 @@ permissions:
   id-token: write
   pull-requests: write
 
+# The cross-build image (unibuf#30), the same in gem-build.yml: the published
+# rbsys/*:docker-rake-compiler-dock-1.13 images carry the 4.1.0-preview1 cross
+# rubies (ABI 5), which Ruby 4.1.0 final (ABI 8) would load silently against a
+# superseded ABI; rake-compiler-dock 1.13.0.rc2 carries the preview2 cross
+# rubies (ABI 8). Each build job builds the oxidize-rb/rb-sys image recipe at
+# the pinned commit on that base (actions/rb-sys-dock-image). Switch
+# RB_SYS_DOCK_BASE to the stable 1.13.0 once rake-compiler/rake-compiler-dock#222
+# ships it. The Rust toolchain is pinned: 1.101.0 segfaults the x64-mingw-ucrt
+# extension (gem-build.yml has the detail).
+env:
+  RB_SYS_DOCK_BASE: "1.13.0.rc2"
+  RB_SYS_DOCK_RECIPE_REV: "89f7dd964034567155c3dbf9a296402058659a1e"
+  RB_SYS_DOCK_RUST_TOOLCHAIN: "1.100.1"
+
 jobs:
   prepare-version:
     name: Prepare version
@@ -239,19 +253,37 @@ jobs:
           GEMFILE
           rm -f Gemfile.lock
 
-      # Ruby 4.1 platform gems: the rb-sys we lock (0.9.130) pins
-      # rake-compiler-dock 1.12.0, whose cross-ruby map and image carry no Ruby
-      # 4.1, so the `ruby-versions:` input cannot name it ("No matching ruby
-      # version for requirement: = 4.1"). The rake-compiler-dock 1.13 image is
-      # published under the `docker-rake-compiler-dock-1.13` tag in the rbsys
-      # repositories and carries 4.1.0. Select it with `tag:`, and pass its ruby
-      # set through RUBY_CC_VERSION, which rb-sys-dock reads directly when
-      # `ruby-versions:` is omitted (the input's own resolver reads the pinned
-      # 1.12.0 map and rejects 4.1). rake-compiler derives a platform gem's
-      # required_ruby_version from this list, so the cap moves to `< 4.2.dev`
-      # and a Ruby 4.1 install resolves the prebuilt gem instead of compiling
-      # the extension from source. Drop this once a stable rb-sys ships a
-      # 4.1-capable dock.
+      # Build the Ruby 4.1-capable dock image for this platform (the
+      # workflow-level RB_SYS_DOCK_* comment) and point rb-sys-dock at it
+      # through RCD_IMAGE.
+      - uses: ./.github/actions/rb-sys-dock-image
+        with:
+          platform: ${{ matrix.ruby-platform }}
+          base: ${{ env.RB_SYS_DOCK_BASE }}
+          recipe-rev: ${{ env.RB_SYS_DOCK_RECIPE_REV }}
+          rust-toolchain: ${{ env.RB_SYS_DOCK_RUST_TOOLCHAIN }}
+
+      # The cross ruby set (unibuf#30): 4.1.0 on every platform except
+      # mingw-ucrt (magnus does not compile against Ruby 4.1's 64-bit rb_len_t
+      # on Windows — gem-build.yml has the detail); the Windows platform gems
+      # keep the 3.2-4.0 binaries and Ruby 4.1 on Windows runs the source gem.
+      - name: Name the cross ruby set for this platform
+        id: rubies
+        env:
+          PLATFORM: ${{ matrix.ruby-platform }}
+        run: |
+          if [[ "$PLATFORM" == *mingw* ]]; then
+            echo "ruby_cc_version=4.0.7:3.4.11:3.3.12:3.2.11" >> "$GITHUB_OUTPUT"
+          else
+            echo "ruby_cc_version=4.1.0:4.0.7:3.4.11:3.3.12:3.2.11" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The image and the cross ruby set are the ones gem-build.yml builds
+      # with (unibuf#30). rb_sys 0.9.130 pins rake-compiler-dock 1.12.0, whose
+      # cross-rubies map and image have no Ruby 4.1: pass the ruby set via
+      # RUBY_CC_VERSION, which rb-sys-dock reads directly when the
+      # ruby-versions input is omitted. Drop RUBY_CC_VERSION once a stable
+      # rb-sys ships a 4.1-capable dock.
       - uses: oxidize-rb/actions/cross-gem@v1.5.0
         id: cross-gem
         env:
@@ -259,10 +291,9 @@ jobs:
           # toolchains for the musl platforms are not built against; the
           # full-matrix release (fontisan) disables it for those platforms.
           RUSTFLAGS: ${{ contains(matrix.ruby-platform, 'musl') && '-C target-feature=-crt-static' || '' }}
-          RUBY_CC_VERSION: "4.1.0:4.0.7:3.4.11:3.3.12:3.2.11"
+          RUBY_CC_VERSION: ${{ steps.rubies.outputs.ruby_cc_version }}
         with:
           platform: ${{ matrix.ruby-platform }}
-          tag: "docker-rake-compiler-dock-1.13"
       - uses: actions/upload-artifact@v4
         with:
           name: cross-gem-${{ matrix.ruby-platform }}
@@ -399,18 +430,14 @@ jobs:
   # the artifact on 4.1 and runs the installed-gem suite. The other legs run
   # older Rubies and cannot catch a gem that is only *labelled* 4.1-compatible.
   #
-  # Informational for now, by owner decision: the rake-compiler-dock 1.13 image
-  # carries Ruby 4.1.0-preview1, while ruby/setup-ruby resolves "4.1" to the
-  # newer preview, whose ABI gate rejects a binary built against preview1's
-  # headers (parsanol/parsanol#701). The leg therefore cannot pass until an
-  # rbsys image carries a final 4.1.0. Shipping the 4.1 legs anyway is the
-  # accepted trade (lutaml/support#6 tracks the exposure), so the leg stays
-  # visible here without blocking the publish; every other smoke leg is
-  # required.
+  # Required since the re-cut (unibuf#30): the 4.1 leg is cross-built on the
+  # rake-compiler-dock 1.13.0.rc2 base, whose 4.1 cross ruby is 4.1.0-preview2
+  # — the ABI (8) Ruby 4.1.0 final declares — and ruby/setup-ruby resolves
+  # "4.1" to Ruby 4.1.0 final, whose ABI gate admits that binary. A failure
+  # here blocks the publish.
   smoke-linux-ruby41:
     name: Smoke test Linux x86_64 on Ruby 4.1
     needs: build
-    continue-on-error: true
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
