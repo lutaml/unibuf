@@ -72,30 +72,12 @@ jobs:
         with:
           ruby-version: "3.4"
 
-      # The dock runs `bundle install` against this Gemfile before the cross
-      # build, which resolves the gemspec's runtime dependencies as well.
-      # Inside the 1.13 dock the container's host Ruby is 4.1.0, and parsanol —
-      # a dependency we inherit through lutaml — publishes no Ruby 4.1 platform
-      # gem yet, so bundler falls back to compiling its Rust extension from
-      # source. That compile only survives where the container's default cargo
-      # target is the host (x86_64-linux and x86_64-linux-musl); everywhere
-      # else it builds for the cross target and fails, taking the platform gem
-      # with it. The cross build needs none of those dependencies — it needs
-      # rake, rake-compiler, rb_sys and the gems the Rakefile requires at load
-      # time — so give the dock a build-only Gemfile. Drop this once parsanol
-      # publishes Ruby 4.1 platform gems.
-      - name: Use the build-only Gemfile for the cross-gem bundle
-        run: |
-          cat > Gemfile <<'GEMFILE'
-          source "https://rubygems.org"
-
-          gem "rake"
-          gem "rake-compiler"
-          gem "rb_sys"
-          gem "rspec"
-          gem "rubocop"
-          GEMFILE
-          rm -f Gemfile.lock
+      # The dock's `bundle install` resolves the real Gemfile (unibuf#44):
+      # every native runtime dependency now resolves a prebuilt Ruby 4.1
+      # platform gem for the dock host (parsanol 1.8.23.0, lutaml 0.12.49+,
+      # leptris 1.10.16.1, yeptris 0.6.119.5). The build-only Gemfile that stood
+      # in while parsanol published no Ruby 4.1 build (its source compile died
+      # on the mingw targets) is gone.
 
       # Build the Ruby 4.1-capable dock image for this platform (the
       # workflow-level RB_SYS_DOCK_* comment) and point rb-sys-dock at it
