@@ -89,24 +89,17 @@ jobs:
           recipe-rev: ${{ env.RB_SYS_DOCK_RECIPE_REV }}
           rust-toolchain: ${{ env.RB_SYS_DOCK_RUST_TOOLCHAIN }}
 
-      # The cross ruby set (unibuf#30): 4.1.0 on every platform except
-      # mingw-ucrt. Ruby 4.1 makes rb_len_t 64-bit on 64-bit Windows (NEWS
-      # Feature #22400), so the 1.13 dock builds the mingw cross rubies with
-      # SIZEOF_RB_LEN_T=8; magnus (0.9.4 and main alike) passes c_long
-      # (32-bit there) for every length argument and does not compile against
-      # that ABI. The Windows platform gems keep the 3.2-4.0 binaries (their
-      # required_ruby_version caps below 4.1) and Ruby 4.1 on Windows runs
-      # the source gem. Restore 4.1.0 for mingw once magnus carries rb_len_t.
-      - name: Name the cross ruby set for this platform
+      # The cross ruby set (unibuf#30, unibuf#42): every platform builds the
+      # 4.1.0 binary. Ruby 4.1 makes rb_len_t 64-bit on 64-bit Windows (NEWS
+      # Feature #22400), where long stays 32-bit; the vendored magnus carries
+      # the rb_len_t fix (ext/vendor/magnus, applied through [patch.crates-io]
+      # in Cargo.toml), so mingw-ucrt builds 4.1.0 too and the Windows
+      # platform gems admit Ruby 4.1 (required_ruby_version `< 4.2.dev`)
+      # instead of falling back to the source gem.
+      - name: Name the cross ruby set
         id: rubies
-        env:
-          PLATFORM: ${{ matrix.ruby-platform }}
         run: |
-          if [[ "$PLATFORM" == *mingw* ]]; then
-            echo "ruby_cc_version=4.0.7:3.4.11:3.3.12:3.2.11" >> "$GITHUB_OUTPUT"
-          else
-            echo "ruby_cc_version=4.1.0:4.0.7:3.4.11:3.3.12:3.2.11" >> "$GITHUB_OUTPUT"
-          fi
+          echo "ruby_cc_version=4.1.0:4.0.7:3.4.11:3.3.12:3.2.11" >> "$GITHUB_OUTPUT"
 
       # The image and the cross ruby set are the ones release.yml builds
       # with (unibuf#30). rb_sys 0.9.130 pins rake-compiler-dock 1.12.0, whose
@@ -265,6 +258,31 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-gem-x64-mingw-ucrt
+          path: pkg/
+
+      - name: Install and test gem
+        run: |
+          gem install pkg/unibuf-*.gem --verbose
+          ruby .github/scripts/test_installed_gem.rb
+
+  # Required since unibuf#42: the mingw gems carry a Ruby 4.1 binary built
+  # against the 64-bit rb_len_t ABI, and this is the only leg that loads it
+  # (the x64 leg above runs an older Ruby's binary from the same gem). A
+  # failure here is a real failure.
+  smoke-windows-ruby41:
+    name: Smoke test Windows x64 on Ruby 4.1
+    needs: native
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.1"
 
       - uses: actions/download-artifact@v4
         with:
