@@ -18,7 +18,7 @@ concurrency:
 # (released 2026-12-26, rake-compiler/rake-compiler-dock#222) carries the Ruby
 # 4.1.0 final cross rubies, and every 1.13.0-mri-<platform> base exists on
 # ghcr.io. Each build job builds oxidize-rb/rb-sys's image recipe at the pinned
-# commit on that base (actions/rb-sys-dock-image) because the rb_sys we lock
+# commit on that base (lutaml/.github/actions/rb-sys-dock-image) because the rb_sys we lock
 # (0.9.130) still pins rake-compiler-dock 1.12.0 and publishes no 1.13 image
 # of its own. Drop the local image and RUBY_CC_VERSION once a stable rb_sys
 # ships a 4.1-capable dock.
@@ -82,7 +82,7 @@ jobs:
       # Build the Ruby 4.1-capable dock image for this platform (the
       # workflow-level RB_SYS_DOCK_* comment) and point rb-sys-dock at it
       # through RCD_IMAGE.
-      - uses: ./.github/actions/rb-sys-dock-image
+      - uses: lutaml/.github/actions/rb-sys-dock-image@main
         with:
           platform: ${{ matrix.ruby-platform }}
           base: ${{ env.RB_SYS_DOCK_BASE }}
