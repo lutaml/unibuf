@@ -56,7 +56,7 @@ permissions:
 # superseded ABI; rake-compiler-dock 1.13.0 (released 2026-12-26,
 # rake-compiler/rake-compiler-dock#222) carries the Ruby 4.1.0 final cross
 # rubies. Each build job builds the oxidize-rb/rb-sys image recipe at the
-# pinned commit on that base (actions/rb-sys-dock-image) because the rb_sys we
+# pinned commit on that base (lutaml/.github/actions/rb-sys-dock-image) because the rb_sys we
 # lock (0.9.130) still pins rake-compiler-dock 1.12.0 and publishes no 1.13
 # image of its own. The Rust toolchain is pinned: 1.101.0 segfaults the
 # x64-mingw-ucrt extension (gem-build.yml has the detail).
@@ -246,7 +246,7 @@ jobs:
       # Build the Ruby 4.1-capable dock image for this platform (the
       # workflow-level RB_SYS_DOCK_* comment) and point rb-sys-dock at it
       # through RCD_IMAGE.
-      - uses: ./.github/actions/rb-sys-dock-image
+      - uses: lutaml/.github/actions/rb-sys-dock-image@main
         with:
           platform: ${{ matrix.ruby-platform }}
           base: ${{ env.RB_SYS_DOCK_BASE }}
