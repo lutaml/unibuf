@@ -3,8 +3,9 @@
 # (cargo metadata, cargo test from the workspace) do not see
 # ext/unibuf_native/.cargo/config.toml. Mirror its Windows bindgen
 # workaround here (same comment there has the detail):
-# mswin Ruby 4.1 builds run bindgen over MSVC's clang 22 AVX-512 headers,
-# whose __builtin_elementwise_fshl / fshr calls fail to parse; collapsing
-# them to their first argument keeps the headers parseable.
+# mswin Ruby 4.1 builds run bindgen over Ruby headers that include MSVC
+# <intrin.h> / <x86intrin.h>; the MSVC-bundled clang 22 frontend fails
+# to parse the SIMD intrinsic headers, so skip them via their
+# preprocessor guards.
 [env]
-BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc = "-D__builtin_elementwise_fshl(a,b,c)=a -D__builtin_elementwise_fshr(a,b,c)=a"
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc = "-D__X86INTRIN_H -D__IMMINTRIN_H -U__MMX__"
