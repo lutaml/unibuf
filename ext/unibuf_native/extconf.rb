@@ -55,14 +55,12 @@ create_rust_makefile("unibuf/unibuf_native") do |r|
   # ships beside clang-cl and in LLVM installations), so link through
   # lld-link when present.
   cc = RbConfig::CONFIG["CC"].to_s.split.first.to_s
-  if File.basename(cc).match?(/clang-cl(\.exe)?\z/i)
-    lld_link = find_executable("lld-link")
-    unless lld_link
-      clang = find_executable("clang-cl")
-      candidate = File.join(File.dirname(clang), "lld-link.exe") if clang
-      lld_link = candidate if candidate && File.executable?(candidate)
-    end
-    r.extra_rustc_args.push("-C", "linker=#{lld_link}") if lld_link
+  if File.basename(cc).match?(/clang-cl(\.exe)?\z/i) && find_executable("lld-link")
+    # Use the bare command name rather than find_executable's full path: the
+    # Visual Studio LLVM directory contains spaces, which mkmf's shell
+    # unescaping splits in the generated Makefile. rustc resolves the name
+    # through PATH.
+    r.extra_rustc_args.push("-C", "linker=lld-link")
   end
 
   # Stable API compiled fallback for ruby-head and older Rubies.
