@@ -66,6 +66,7 @@ module Unibuf
           end
 
           def process_struct(struct_data)
+            struct_data = normalize_definition(struct_data)
             name = struct_data[:struct_name][:identifier].to_s
             body = struct_data[:body]
             annotations = extract_annotations(struct_data[:annotation])
@@ -211,6 +212,7 @@ module Unibuf
           end
 
           def process_enum(enum_data)
+            enum_data = normalize_definition(enum_data)
             name = enum_data[:enum_name][:identifier].to_s
             annotations = extract_annotations(enum_data[:annotation])
             values = {}
@@ -232,6 +234,7 @@ module Unibuf
           end
 
           def process_interface(interface_data)
+            interface_data = normalize_definition(interface_data)
             name = interface_data[:interface_name][:identifier].to_s
             annotations = extract_annotations(interface_data[:annotation])
             body = interface_data[:body]
@@ -272,10 +275,15 @@ module Unibuf
           def extract_params(params_data)
             return [] unless params_data
 
-            Array(params_data).select do |el|
-              el.respond_to?(:key?) && el.key?(:param)
-            end.map do |el|
+            # Parslet collapses a single parameter to its Hash; an array
+            # of parameters stays an Array.
+            entries = params_data.is_a?(Hash) ? [params_data] : Array(params_data)
+            entries.filter_map do |el|
+              next unless el.is_a?(Hash) && el.key?(:param)
+
               param = el[:param]
+              next unless param.is_a?(Hash) && param[:name] && param[:type]
+
               {
                 name: param[:name][:identifier].to_s,
                 type: process_field_type(param[:type]),
@@ -307,7 +315,10 @@ module Unibuf
           def extract_annotations(annotation_data)
             return [] unless annotation_data
 
-            Array(annotation_data).map do |ann|
+            entries = annotation_data.is_a?(Hash) ? [annotation_data] : Array(annotation_data)
+            entries.filter_map do |ann|
+              next unless ann.is_a?(Hash) && ann[:annotation]
+
               name = ann[:annotation][:identifier].to_s
               value = if ann[:value]
                         process_annotation_value(ann[:value])
@@ -317,6 +328,30 @@ module Unibuf
 
               { name: name, value: value }
             end
+          end
+
+          # Parslet flattens the leading annotation repeat into the
+          # definition's sequence, so a definition with annotations
+          # arrives as an Array of Hashes instead of one Hash. Recombine
+          # it into the Hash shape the processors expect.
+          def normalize_definition(data)
+            return data if data.is_a?(Hash)
+
+            merged = {}
+            annotations = []
+            Array(data).each do |part|
+              next unless part.is_a?(Hash)
+
+              if part.key?(:annotation)
+                # The definition wraps the annotation rule's output once
+                # more; extract_annotations wants the inner hash.
+                annotations << part[:annotation]
+              else
+                merged.merge!(part)
+              end
+            end
+            merged[:annotation] = annotations unless annotations.empty?
+            merged
           end
 
           def process_annotation_value(value_data)

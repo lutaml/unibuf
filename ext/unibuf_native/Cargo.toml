@@ -12,7 +12,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-magnus = { version = "0.9", features = ["bytes"] }
+magnus = { version = "0.9.5", features = ["bytes"] }
 # magnus enables rb-sys's `stable-api` without the compiled fallback, and the
 # rb-sys release we lock (0.9.130) ships a Rust stable-API implementation per
 # Ruby version only up to 4.0. A Ruby 4.1 build therefore dies in rb-sys's

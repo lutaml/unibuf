@@ -150,8 +150,16 @@ module Unibuf
     # @param path [String] Path to .proto file
     # @return [Models::Schema] Schema object
     def parse_schema(path)
-      grammar = Parsers::Proto3::Grammar.new
       content = File.read(path)
+      if Native.available?
+        begin
+          return NativeBridge.build_proto3_schema(Native.parse_proto3_schema(content))
+        rescue ParseError
+          # Fall through to the pure-Ruby Parslet parser.
+        end
+      end
+
+      grammar = Parsers::Proto3::Grammar.new
       ast = grammar.parse(content)
       Parsers::Proto3::Processor.process(ast)
     end
@@ -164,8 +172,16 @@ module Unibuf
     # @param path [String] Path to .fbs file
     # @return [Models::Flatbuffers::Schema] FlatBuffers schema
     def parse_flatbuffers_schema(path)
-      grammar = Parsers::Flatbuffers::Grammar.new
       content = File.read(path)
+      if Native.available?
+        begin
+          return NativeBridge.build_flatbuffers_schema(Native.parse_flatbuffers_schema(content))
+        rescue ParseError
+          # Fall through to the pure-Ruby Parslet parser.
+        end
+      end
+
+      grammar = Parsers::Flatbuffers::Grammar.new
       ast = grammar.parse(content)
       Parsers::Flatbuffers::Processor.process(ast)
     end
@@ -190,8 +206,16 @@ module Unibuf
     # @param path [String] Path to .capnp file
     # @return [Models::Capnproto::Schema] Cap'n Proto schema
     def parse_capnproto_schema(path)
-      grammar = Parsers::Capnproto::Grammar.new
       content = File.read(path)
+      if Native.available?
+        begin
+          return NativeBridge.build_capnproto_schema(Native.parse_capnproto_schema(content))
+        rescue ParseError
+          # Fall through to the pure-Ruby Parslet parser.
+        end
+      end
+
+      grammar = Parsers::Capnproto::Grammar.new
       ast = grammar.parse(content)
       Parsers::Capnproto::Processor.process(ast)
     end

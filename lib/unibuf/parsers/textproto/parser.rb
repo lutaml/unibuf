@@ -22,6 +22,18 @@ module Unibuf
           raise ArgumentError, "Content cannot be nil" if content.nil?
           raise ArgumentError, "Content cannot be empty" if content.empty?
 
+          if Unibuf::Native.available?
+            begin
+              return Unibuf::NativeBridge.build_textproto_message(
+                Unibuf::Native.parse_textproto(content),
+              )
+            rescue ParseError
+              # Fall through to the Parslet grammar so malformed input
+              # keeps its formatted Unibuf::ParseError (and any input the
+              # Rust parser does not accept still works).
+            end
+          end
+
           begin
             # Step 1: Parse with Parslet grammar -> AST
             ast = grammar.parse(content)

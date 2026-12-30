@@ -815,9 +815,10 @@ RSpec.describe Unibuf::Native do
       expect(described_class).to be_available
       expect(Unibuf::Native::VERSION).to be_a(String)
 
-      %i[parse_binary serialize_binary parse_flatbuffers serialize_flatbuffers
-         parse_capnproto serialize_capnproto validate_schema validate_field_type
-         validate_message_types].each do |name|
+      %i[parse_textproto parse_proto3_schema parse_flatbuffers_schema
+         parse_capnproto_schema parse_binary serialize_binary parse_flatbuffers
+         serialize_flatbuffers parse_capnproto serialize_capnproto validate_schema
+         validate_field_type validate_message_types].each do |name|
         expect(described_class).to respond_to(name)
       end
     end

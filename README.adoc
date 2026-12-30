@@ -6,8 +6,10 @@ image:https://github.com/lutaml/unibuf/actions/workflows/rake.yml/badge.svg[Buil
 
 == Purpose
 
-Unibuf is a pure Ruby gem for parsing and manipulating multiple serialization
-formats including Protocol Buffers, FlatBuffers, and Cap'n Proto.
+Unibuf is a Ruby gem for parsing and manipulating multiple serialization
+formats including Protocol Buffers, FlatBuffers, and Cap'n Proto. On CRuby
+its parsers, serializers, and validators run on a bundled Rust native
+extension, with complete pure-Ruby implementations as the fallback.
 
 It provides fully object-oriented, specification-compliant parsers with rich
 domain models, comprehensive schema validation, binary format encoding/decoding,
@@ -42,7 +44,7 @@ Key features:
 * Developer usage
 ** Rich domain models with 60+ behavioral classes
 ** Complete CLI toolkit for all formats
-** Pure Ruby - no C/C++ dependencies
+** Rust native extension with pure-Ruby fallback
 
 == Installation
 
@@ -583,8 +585,13 @@ unibuf schema schema.proto --format json
 
 == Native engine tier
 
-On CRuby, the binary parsers, serializers, and validators route through the
-bundled Rust extension (`UNIBUF::Native`, with pure-Ruby fallbacks). The
+On CRuby, the textproto parser, the proto3 / FlatBuffers / Cap'n Proto schema
+parsers, and the binary parsers, serializers, and validators route through
+the bundled Rust extension (`Unibuf::Native`). Every other engine — and
+`UNIBUF_PURE_RUBY=1` — falls back to the pure-Ruby implementations
+(`Parsers::Textproto::Grammar`/`Processor`, `Parsers::Proto3`,
+`Parsers::Flatbuffers`, `Parsers::Capnproto`) with identical results; invalid
+input falls back to the pure-Ruby parsers for their error reporting. The
 native parse entry points return typed value objects rather than bare
 Hashes:
 
@@ -599,6 +606,12 @@ fields.each do |field|
   puts "#{field.name} = #{field.value.inspect}"
   puts field.value.field_names if field.message?
 end
+
+message = Unibuf::Native.parse_textproto(textproto) # Unibuf::Native::Message
+schema = Unibuf::Native.parse_proto3_schema(proto_source)     # Hash descriptor
+fbs = Unibuf::Native.parse_flatbuffers_schema(fbs_source)     # Hash descriptor
+capnp = Unibuf::Native.parse_capnproto_schema(capnp_source)   # Hash descriptor
+models = Unibuf::NativeBridge.build_proto3_schema(schema)     # Models::Schema
 
 table = Unibuf::Native.parse_flatbuffers(bytes, schema_descriptor)
 puts table.name # typed accessor; table.keys / table.values / table.entries
@@ -616,7 +629,9 @@ puts table.name # typed accessor; table.keys / table.values / table.entries
 
 All typed objects implement `==`/`eql?`/`hash`, `inspect`, and `to_h` (the
 legacy Hash shape). The high-level `Unibuf.parse_*` and parser classes still
-return `Models::Message` and the legacy Hash shapes for compatibility.
+return `Models::Message` and `Models::Schema` (or the FlatBuffers / Cap'n
+Proto schema models) for compatibility, built from the native descriptors by
+`Unibuf::NativeBridge`.
 
 == Architecture
 

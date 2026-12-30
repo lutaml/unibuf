@@ -1,10 +1,14 @@
-//! Magnus binding: unibuf's binary parsers, serializers and validators
-//! as a native Ruby extension. `require "unibuf/unibuf_native"`
-//! defines `UNIBUF::Native` with module functions mirroring the Ruby
-//! entry points:
+//! Magnus binding: unibuf's parsers, serializers and validators as a
+//! native Ruby extension. `require "unibuf/unibuf_native"` defines
+//! `UNIBUF::Native` with module functions mirroring the Ruby entry
+//! points:
 //!
 //! | Ruby | `UNIBUF::Native` |
 //! |---|---|
+//! | `Parsers::Textproto::Parser#parse` | `parse_textproto` |
+//! | `Unibuf.parse_schema` | `parse_proto3_schema` |
+//! | `Unibuf.parse_flatbuffers_schema` | `parse_flatbuffers_schema` |
+//! | `Unibuf.parse_capnproto_schema` | `parse_capnproto_schema` |
 //! | `Parsers::Binary::WireFormatParser#parse` | `parse_binary` |
 //! | `Serializers::BinarySerializer#serialize` | `serialize_binary` |
 //! | `Parsers::Flatbuffers::BinaryParser#parse` | `parse_flatbuffers` |
@@ -27,9 +31,14 @@
 #![allow(dead_code)]
 
 mod capnproto;
+mod capnproto_schema;
 mod error;
 mod flatbuffers;
+mod flatbuffers_schema;
 mod proto3;
+mod proto3_schema;
+mod schema_common;
+mod textproto;
 mod validators;
 mod value;
 
@@ -1069,6 +1078,52 @@ fn validate_message_types(fields: RArray, type_schema: RHash) -> Result<RArray, 
     Ok(array)
 }
 
+/// `Parsers::Textproto::Parser#parse`: the message as a typed
+/// `Unibuf::Native::Message` tree.
+fn parse_textproto(content: RString) -> Result<Value, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+    let enc = string_encoding(&ruby, &content);
+    let fields = textproto::parse(&content.to_bytes(), enc).map_err(|e| ruby_error(&ruby, e))?;
+
+    value_to_typed_ruby(&ruby, &crate::value::Value::Message(fields))
+}
+
+/// The encoding a Ruby string carries, so parsed strings keep it.
+fn string_encoding(ruby: &Ruby, string: &RString) -> Enc {
+    if string.enc_get() == ruby.utf8_encindex() {
+        Enc::Utf8
+    } else {
+        Enc::Binary
+    }
+}
+
+/// A schema parser engine returning the descriptor as a `Value::Map`.
+fn parse_schema_descriptor(
+    engine: fn(&[u8], Enc) -> Result<crate::value::Value, EngineError>,
+    content: RString,
+) -> Result<Value, Error> {
+    let ruby = Ruby::get().expect("Ruby VM available in extension calls");
+    let enc = string_encoding(&ruby, &content);
+    let descriptor = engine(&content.to_bytes(), enc).map_err(|e| ruby_error(&ruby, e))?;
+
+    value_to_ruby(&ruby, &descriptor)
+}
+
+/// `Unibuf.parse_schema`: the proto3 schema descriptor.
+fn parse_proto3_schema(content: RString) -> Result<Value, Error> {
+    parse_schema_descriptor(proto3_schema::parse, content)
+}
+
+/// `Unibuf.parse_flatbuffers_schema`: the FlatBuffers schema descriptor.
+fn parse_flatbuffers_schema(content: RString) -> Result<Value, Error> {
+    parse_schema_descriptor(flatbuffers_schema::parse, content)
+}
+
+/// `Unibuf.parse_capnproto_schema`: the Cap'n Proto schema descriptor.
+fn parse_capnproto_schema(content: RString) -> Result<Value, Error> {
+    parse_schema_descriptor(capnproto_schema::parse, content)
+}
+
 // ---------------------------------------------------------------------------
 // Module definition
 // ---------------------------------------------------------------------------
@@ -1081,6 +1136,16 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     let module = parent.define_module("Native")?;
     module.const_set("VERSION", ruby.str_new(ENGINE_VERSION))?;
 
+    module.define_module_function("parse_textproto", function!(parse_textproto, 1))?;
+    module.define_module_function("parse_proto3_schema", function!(parse_proto3_schema, 1))?;
+    module.define_module_function(
+        "parse_flatbuffers_schema",
+        function!(parse_flatbuffers_schema, 1),
+    )?;
+    module.define_module_function(
+        "parse_capnproto_schema",
+        function!(parse_capnproto_schema, 1),
+    )?;
     module.define_module_function("parse_binary", function!(parse_binary, 3))?;
     module.define_module_function("serialize_binary", function!(serialize_binary, 3))?;
     module.define_module_function("parse_flatbuffers", function!(parse_flatbuffers, 2))?;
