@@ -105,7 +105,7 @@ module Unibuf
               # Nested message
               fields = normalize_fields(value[:message])
               { "fields" => fields }
-            elsif value[:list]
+            elsif value.respond_to?(:key?) && value.key?(:list)
               # List of values
               process_list(value[:list])
             else
@@ -124,9 +124,12 @@ module Unibuf
 
           # Process a list of values
           def process_list(list)
-            return [] unless list
+            return [] if list.nil?
 
-            Array(list).map { |item| process_value(item) }
+            # Parslet collapses a single-element list to its element hash
+            # (and the empty list to nil); normalize both.
+            items = list.is_a?(Hash) ? [list] : Array(list)
+            items.map { |item| process_value(item) }
           end
 
           # Unescape string content

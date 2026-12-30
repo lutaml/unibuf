@@ -36,8 +36,12 @@ module Unibuf
             return nil unless pkg_element
 
             # Package is array of identifiers: [{:package=>{:identifier=>"google"}}, {:identifier=>"fonts"}]
-            pkg_parts = Array(pkg_element[:package])
-            names = pkg_parts.filter_map do |part|
+            # (Parslet collapses a single-segment package to its Hash.)
+            pkg_parts = pkg_element[:package]
+            pkg_parts = [pkg_parts] if pkg_parts.is_a?(Hash)
+            names = Array(pkg_parts).filter_map do |part|
+              next unless part.is_a?(Hash)
+
               if part[:package]
                 part[:package][:identifier].to_s
               elsif part[:identifier]

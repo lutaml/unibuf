@@ -103,6 +103,54 @@ jobs:
             puts "OK: source gem installs without cargo and parses in pure Ruby"
           '
 
+  mswin-source-install:
+    name: Windows mswin source install (Ruby 4.1)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: mswin-4.1
+
+      # mswin Ruby 4.1 builds rb-sys/magnus from source. The extension's
+      # .cargo/config.toml passes the bindgen workaround for MSVC's clang 22
+      # AVX-512 headers; building the source gem and loading the result
+      # proves the workaround ships in the gem and applies to gem installs.
+      # Recent mswin Rubies ship only `.bat` wrappers for gem/bundle, so a
+      # bash step calling bare `gem` fails with "command not found";
+      # `ruby -S gem` resolves the wrapper on every platform.
+      - name: Build and install the source gem
+        shell: bash
+        run: |
+          ruby -S gem build unibuf.gemspec
+          ruby -S gem install unibuf-*.gem --no-document
+
+      - name: Smoke-test the native extension
+        shell: bash
+        run: |
+          ruby - <<'RUBY'
+          require "unibuf"
+          abort "FAIL: native engine unavailable" unless Unibuf::Native.available?
+          message = Unibuf.parse_textproto('name: "ok"')
+          abort "FAIL: textproto" unless message.find_field("name").value == "ok"
+          require "tempfile"
+          Tempfile.create(["schema", ".proto"]) do |file|
+            file.write("syntax = \"proto3\";\nmessage T { string name = 1; }\n")
+            file.flush
+            schema = Unibuf.parse_schema(file.path)
+            abort "FAIL: schema" unless schema.find_message("T")
+          end
+          schema = Unibuf::Models::Schema.new(messages: [
+            Unibuf::Models::MessageDefinition.new(name: "T", fields: [
+              Unibuf::Models::FieldDefinition.new(name: "a", number: 1, type: "int32"),
+            ]),
+          ])
+          parsed = Unibuf.parse_binary([0x08, 0x2A].pack("C*"), schema: schema)
+          abort "FAIL: binary" unless parsed.fields.first.value == 42
+          puts "OK: mswin source gem installs and runs the native engine"
+          RUBY
+
   ext-lock-freshness:
     name: Ext lock freshness (crates.io)
     runs-on: ubuntu-22.04

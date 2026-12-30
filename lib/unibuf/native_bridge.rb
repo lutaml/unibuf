@@ -151,6 +151,217 @@ module Unibuf
       }
     end
 
+    # ===== Parsed descriptors -> Ruby models =====
+
+    # Build the public `Models::Message` from `Unibuf::Native.parse_textproto`.
+    #
+    # @param descriptor [Unibuf::Native::Message, Hash] the native result
+    # @return [Models::Message]
+    def build_textproto_message(descriptor)
+      hash = descriptor.is_a?(Unibuf::Native::Message) ? native_value(descriptor) : descriptor
+      Models::Message.new(hash)
+    end
+
+    # Build `Models::Schema` from `Unibuf::Native.parse_proto3_schema`.
+    #
+    # @param descriptor [Hash] the string-keyed native descriptor
+    # @return [Models::Schema]
+    def build_proto3_schema(descriptor)
+      Models::Schema.new(
+        syntax: descriptor["syntax"],
+        package: descriptor["package"],
+        imports: Array(descriptor["imports"]),
+        messages: Array(descriptor["messages"]).map { |message| build_proto3_message(message) },
+        enums: Array(descriptor["enums"]).map { |enum| build_proto3_enum(enum) },
+      )
+    end
+
+    # @param descriptor [Hash] one message descriptor
+    # @return [Models::MessageDefinition]
+    def build_proto3_message(descriptor)
+      Models::MessageDefinition.new(
+        name: descriptor["name"],
+        fields: Array(descriptor["fields"]).map do |field|
+          Models::FieldDefinition.new(
+            name: field["name"],
+            type: field["type"],
+            number: field["number"],
+            label: field["label"],
+            key_type: field["key_type"],
+            value_type: field["value_type"],
+          )
+        end,
+        nested_messages: Array(descriptor["nested_messages"]).map do |nested|
+          build_proto3_message(nested)
+        end,
+        nested_enums: Array(descriptor["nested_enums"]).map do |enum|
+          build_proto3_enum(enum)
+        end,
+      )
+    end
+
+    # @param descriptor [Hash] one enum descriptor
+    # @return [Models::EnumDefinition]
+    def build_proto3_enum(descriptor)
+      Models::EnumDefinition.new(
+        name: descriptor["name"],
+        values: descriptor["values"] || {},
+      )
+    end
+
+    # Build `Models::Flatbuffers::Schema` from
+    # `Unibuf::Native.parse_flatbuffers_schema`.
+    #
+    # @param descriptor [Hash] the string-keyed native descriptor
+    # @return [Models::Flatbuffers::Schema]
+    def build_flatbuffers_schema(descriptor)
+      Models::Flatbuffers::Schema.new(
+        namespace: descriptor["namespace"],
+        includes: Array(descriptor["includes"]),
+        tables: Array(descriptor["tables"]).map do |table|
+          build_flatbuffers_object(table, table: true)
+        end,
+        structs: Array(descriptor["structs"]).map do |struct|
+          build_flatbuffers_object(struct, table: false)
+        end,
+        enums: Array(descriptor["enums"]).map { |enum| build_flatbuffers_enum(enum) },
+        unions: Array(descriptor["unions"]).map { |union| build_flatbuffers_union(union) },
+        root_type: descriptor["root_type"],
+        file_identifier: descriptor["file_identifier"],
+        file_extension: descriptor["file_extension"],
+        attributes: Array(descriptor["attributes"]),
+      )
+    end
+
+    # @param descriptor [Hash] one table/struct descriptor
+    # @param table [Boolean] true for a table, false for a struct
+    # @return [Models::Flatbuffers::TableDefinition,
+    #   Models::Flatbuffers::StructDefinition]
+    def build_flatbuffers_object(descriptor, table:)
+      klass = table ? Models::Flatbuffers::TableDefinition : Models::Flatbuffers::StructDefinition
+      klass.new(
+        name: descriptor["name"],
+        fields: Array(descriptor["fields"]).map do |field|
+          Models::Flatbuffers::FieldDefinition.new(
+            name: field["name"],
+            type: field["type"],
+            default_value: field["default_value"],
+            metadata: field["metadata"] || {},
+          )
+        end,
+        metadata: descriptor["metadata"] || {},
+      )
+    end
+
+    # @param descriptor [Hash] one enum descriptor
+    # @return [Models::Flatbuffers::EnumDefinition]
+    def build_flatbuffers_enum(descriptor)
+      Models::Flatbuffers::EnumDefinition.new(
+        name: descriptor["name"],
+        type: descriptor["type"],
+        values: descriptor["values"] || {},
+        metadata: descriptor["metadata"] || {},
+      )
+    end
+
+    # @param descriptor [Hash] one union descriptor
+    # @return [Models::Flatbuffers::UnionDefinition]
+    def build_flatbuffers_union(descriptor)
+      Models::Flatbuffers::UnionDefinition.new(
+        name: descriptor["name"],
+        types: Array(descriptor["types"]),
+        metadata: descriptor["metadata"] || {},
+      )
+    end
+
+    # Build `Models::Capnproto::Schema` from
+    # `Unibuf::Native.parse_capnproto_schema`.
+    #
+    # @param descriptor [Hash] the string-keyed native descriptor
+    # @return [Models::Capnproto::Schema]
+    def build_capnproto_schema(descriptor)
+      Models::Capnproto::Schema.new(
+        file_id: descriptor["file_id"],
+        usings: Array(descriptor["usings"]),
+        structs: Array(descriptor["structs"]).map { |struct| build_capnproto_struct(struct) },
+        enums: Array(descriptor["enums"]).map { |enum| build_capnproto_enum(enum) },
+        interfaces: Array(descriptor["interfaces"]).map do |interface|
+          build_capnproto_interface(interface)
+        end,
+        constants: Array(descriptor["constants"]),
+      )
+    end
+
+    # @param descriptor [Hash] one struct descriptor
+    # @return [Models::Capnproto::StructDefinition]
+    def build_capnproto_struct(descriptor)
+      Models::Capnproto::StructDefinition.new(
+        name: descriptor["name"],
+        fields: Array(descriptor["fields"]).map { |field| build_capnproto_field(field) },
+        unions: Array(descriptor["unions"]).map do |union|
+          Models::Capnproto::UnionDefinition.new(
+            fields: Array(union["fields"]).map { |field| build_capnproto_field(field) },
+          )
+        end,
+        groups: Array(descriptor["groups"]).map do |group|
+          {
+            name: group["name"],
+            ordinal: group["ordinal"],
+            # The reference stores FieldDefinition#to_h hashes here.
+            fields: Array(group["fields"]).map { |field| build_capnproto_field(field).to_h },
+          }
+        end,
+        nested_structs: Array(descriptor["nested_structs"]).map do |nested|
+          build_capnproto_struct(nested)
+        end,
+        nested_enums: Array(descriptor["nested_enums"]).map do |nested|
+          build_capnproto_enum(nested)
+        end,
+        nested_interfaces: Array(descriptor["nested_interfaces"]).map do |nested|
+          build_capnproto_interface(nested)
+        end,
+        annotations: Array(descriptor["annotations"]),
+      )
+    end
+
+    # @param descriptor [Hash] one field descriptor
+    # @return [Models::Capnproto::FieldDefinition]
+    def build_capnproto_field(descriptor)
+      Models::Capnproto::FieldDefinition.new(
+        name: descriptor["name"],
+        ordinal: descriptor["ordinal"],
+        type: descriptor["type"],
+        default_value: descriptor["default_value"],
+      )
+    end
+
+    # @param descriptor [Hash] one enum descriptor
+    # @return [Models::Capnproto::EnumDefinition]
+    def build_capnproto_enum(descriptor)
+      Models::Capnproto::EnumDefinition.new(
+        name: descriptor["name"],
+        values: descriptor["values"] || {},
+        annotations: Array(descriptor["annotations"]),
+      )
+    end
+
+    # @param descriptor [Hash] one interface descriptor
+    # @return [Models::Capnproto::InterfaceDefinition]
+    def build_capnproto_interface(descriptor)
+      Models::Capnproto::InterfaceDefinition.new(
+        name: descriptor["name"],
+        methods: Array(descriptor["methods"]).map do |method|
+          Models::Capnproto::MethodDefinition.new(
+            name: method["name"],
+            ordinal: method["ordinal"],
+            params: Array(method["params"]),
+            results: Array(method["results"]),
+          )
+        end,
+        annotations: Array(descriptor["annotations"]),
+      )
+    end
+
     # Re-key a Hash with String keys, whatever the schema parser produced.
     #
     # @param hash [Hash] the Hash to re-key

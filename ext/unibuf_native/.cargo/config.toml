@@ -3,6 +3,18 @@
 # rb_sys passes the same flag for the rake-compiler builds; repeating it
 # here keeps `cargo test` linkable on macOS, where the engine's unit
 # tests run without a Ruby VM.
+# rb_sys's build script runs bindgen against the MSVC-bundled clang
+# headers on x86_64-pc-windows-msvc (mswin Ruby 4.1). clang 22's
+# avx512fintrin.h / avx512vlintrin.h fail to parse under bindgen's
+# libclang (`invalid conversion between vector type '__m512i' ... and
+# integer type 'int'`) at __builtin_elementwise_fshr / fshl. Defining
+# the two builtins as macros collapsing to the first argument keeps the
+# header parseable; they are only referenced in AVX-512 intrinsic
+# bodies, which the bindings never call. bindgen reads the
+# target-specific env var BINDGEN_EXTRA_CLANG_ARGS_<target with - as _>.
+[env]
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_msvc = "-D__builtin_elementwise_fshl(a,b,c)=a -D__builtin_elementwise_fshr(a,b,c)=a"
+
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "link-arg=-Wl,-undefined,dynamic_lookup"]
 

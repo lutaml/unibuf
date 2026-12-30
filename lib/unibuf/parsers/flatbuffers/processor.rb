@@ -7,7 +7,7 @@ module Unibuf
       class Processor
         class << self
           def process(ast)
-            return Schema.new unless ast
+            return Models::Flatbuffers::Schema.new unless ast
 
             elements = Array(ast)
 
@@ -24,7 +24,7 @@ module Unibuf
               attributes: extract_attributes(elements),
             }
 
-            Schema.new(attributes)
+            Models::Flatbuffers::Schema.new(attributes)
           end
 
           private
@@ -34,8 +34,12 @@ module Unibuf
             return nil unless ns_element
 
             # Namespace is array of identifiers
-            ns_parts = Array(ns_element[:namespace])
-            names = ns_parts.filter_map do |part|
+            # (Parslet collapses a single-segment namespace to its Hash.)
+            ns_parts = ns_element[:namespace]
+            ns_parts = [ns_parts] if ns_parts.is_a?(Hash)
+            names = Array(ns_parts).filter_map do |part|
+              next unless part.is_a?(Hash)
+
               if part[:namespace]
                 part[:namespace][:identifier].to_s
               elsif part[:identifier]
@@ -110,7 +114,7 @@ module Unibuf
 
             fields = extract_table_fields(body)
 
-            TableDefinition.new(
+            Models::Flatbuffers::TableDefinition.new(
               name: name,
               fields: fields,
               metadata: metadata,
@@ -124,7 +128,7 @@ module Unibuf
 
             fields = extract_struct_fields(body)
 
-            StructDefinition.new(
+            Models::Flatbuffers::StructDefinition.new(
               name: name,
               fields: fields,
               metadata: metadata,
@@ -157,7 +161,7 @@ module Unibuf
             default_value = process_default_value(field_data[:default])
             metadata = process_metadata(field_data[:metadata])
 
-            FieldDefinition.new(
+            Models::Flatbuffers::FieldDefinition.new(
               name: name,
               type: type,
               default_value: default_value,
@@ -200,10 +204,15 @@ module Unibuf
             return {} unless metadata_data
 
             result = {}
-            attrs = Array(metadata_data).select { |el| el.key?(:attr) }
+            # Parslet collapses a single attribute to its Hash; an array
+            # of attributes stays an Array.
+            entries = metadata_data.is_a?(Hash) ? [metadata_data] : Array(metadata_data)
+            attrs = entries.select { |el| el.is_a?(Hash) && el.key?(:attr) }
 
             attrs.each do |attr_el|
               attr = attr_el[:attr]
+              next unless attr.is_a?(Hash) && attr[:name]
+
               name = attr[:name][:identifier].to_s.to_sym
 
               value = if attr[:value]
@@ -236,7 +245,7 @@ module Unibuf
           def process_enum(enum_data)
             name = enum_data[:enum_name][:identifier].to_s
             type = if enum_data[:enum_type]
-                     enum_data[:enum_type][:enum_type].to_s
+                     enum_data[:enum_type][:scalar_type].to_s
                    else
                      "int"
                    end
@@ -260,7 +269,7 @@ module Unibuf
               last_value = val_num
             end
 
-            EnumDefinition.new(
+            Models::Flatbuffers::EnumDefinition.new(
               name: name,
               type: type,
               values: values,
@@ -279,7 +288,7 @@ module Unibuf
               types << type_el[:type][:type][:identifier].to_s
             end
 
-            UnionDefinition.new(
+            Models::Flatbuffers::UnionDefinition.new(
               name: name,
               types: types,
               metadata: metadata,
