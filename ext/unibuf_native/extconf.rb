@@ -48,6 +48,23 @@ create_rust_makefile("unibuf/unibuf_native") do |r|
     r.extra_rustflags = %w[-C link-arg=-Wl,-undefined,dynamic_lookup]
   end
 
+  # rb-sys uses Ruby's `CC` as the Rust linker. mswin Ruby 4.1 builds
+  # with clang-cl, whose driver does not accept the MSVC linker flags
+  # rustc passes directly (`/NOLOGO`, `/DEF:...`) unless they follow
+  # `/link`. rustc's MSVC linker invocation is native to lld-link (which
+  # ships beside clang-cl and in LLVM installations), so link through
+  # lld-link when present.
+  cc = RbConfig::CONFIG["CC"].to_s.split.first.to_s
+  if File.basename(cc).match?(/clang-cl(\.exe)?\z/i)
+    lld_link = find_executable("lld-link")
+    unless lld_link
+      clang = find_executable("clang-cl")
+      candidate = File.join(File.dirname(clang), "lld-link.exe") if clang
+      lld_link = candidate if candidate && File.executable?(candidate)
+    end
+    r.extra_rustc_args.push("-C", "linker=#{lld_link}") if lld_link
+  end
+
   # Stable API compiled fallback for ruby-head and older Rubies.
   r.use_stable_api_compiled_fallback = true
 

@@ -114,9 +114,11 @@ jobs:
           ruby-version: mswin-4.1
 
       # mswin Ruby 4.1 builds rb-sys/magnus from source. The extension's
-      # .cargo/config.toml passes the bindgen workaround for MSVC's clang 22
-      # AVX-512 headers; building the source gem and loading the result
-      # proves the workaround ships in the gem and applies to gem installs.
+      # .cargo/config.toml skips the x86 intrinsic headers that MSVC clang 22
+      # fails to parse during bindgen, and extconf links through lld-link
+      # rather than Ruby's clang-cl CC (which rejects rustc's MSVC link
+      # flags); building the source gem and loading the result proves both
+      # workarounds ship in the gem and apply to gem installs.
       # Recent mswin Rubies ship only `.cmd` wrappers for gem/bundle; a bash
       # step cannot resolve `gem` (nor `ruby -S gem`). Run these steps in
       # pwsh where PATHEXT resolves the wrapper.
