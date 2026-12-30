@@ -117,14 +117,15 @@ jobs:
       # .cargo/config.toml passes the bindgen workaround for MSVC's clang 22
       # AVX-512 headers; building the source gem and loading the result
       # proves the workaround ships in the gem and applies to gem installs.
-      # Recent mswin Rubies ship only `.bat` wrappers for gem/bundle, so a
-      # bash step calling bare `gem` fails with "command not found";
-      # `ruby -S gem` resolves the wrapper on every platform.
+      # Recent mswin Rubies ship only `.cmd` wrappers for gem/bundle; a bash
+      # step cannot resolve `gem` (nor `ruby -S gem`). Run these steps in
+      # pwsh where PATHEXT resolves the wrapper.
       - name: Build and install the source gem
-        shell: bash
+        shell: pwsh
         run: |
-          ruby -S gem build unibuf.gemspec
-          ruby -S gem install unibuf-*.gem --no-document
+          gem build unibuf.gemspec
+          $gem = Get-ChildItem unibuf-*.gem | Select-Object -First 1
+          gem install $gem.FullName --no-document
 
       - name: Smoke-test the native extension
         shell: bash

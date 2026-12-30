@@ -230,7 +230,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_element(&mut self, schema: &mut SchemaBuilder) -> bool {
-        if self.try_namespace(schema)
+        self.try_namespace(schema)
             || self.try_include(schema)
             || self.try_table(schema)
             || self.try_struct(schema)
@@ -240,10 +240,6 @@ impl<'a> Parser<'a> {
             || self.try_file_identifier(schema)
             || self.try_file_extension(schema)
             || self.try_attribute_decl(schema)
-        {
-            return true;
-        }
-        false
     }
 
     fn try_namespace(&mut self, schema: &mut SchemaBuilder) -> bool {
