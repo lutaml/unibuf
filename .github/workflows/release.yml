@@ -40,7 +40,9 @@ on:
 
 # ONE release at a time — fixed group so a push-triggered run and a
 # manual dispatch serialize, and a duplicate QUEUES behind an in-flight
-# publish instead of cancelling it.
+# publish instead of cancelling it. A dispatch bump merges its PR with the
+# org PAT, so its merge emits a push event: the queued push run skips in
+# prepare-version because the dispatch run has already pushed the tag.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -105,11 +107,30 @@ jobs:
           git config user.email "lutaml@ribose.com"
 
           if [ -z "${{ inputs.bump_type }}" ] || [ "${{ inputs.bump_type }}" = "skip" ]; then
-            echo "release=true" >> $GITHUB_OUTPUT
-            echo "Skipping version bump, using current version..."
             VERSION=$(grep "VERSION =" lib/unibuf/version.rb | sed 's/.*"\([^"]*\)".*/\1/')
             SHA=$(git rev-parse HEAD)
             TAG="v$VERSION"
+            echo "version=$VERSION" >> $GITHUB_OUTPUT
+            echo "tag=$TAG" >> $GITHUB_OUTPUT
+            echo "sha=$SHA" >> $GITHUB_OUTPUT
+
+            # The dispatch bump path merges its PR with the org PAT, so that
+            # merge emits a push event and queues a second run of this
+            # workflow behind the dispatch run (concurrency group "release").
+            # The dispatch run pushes the tag before it starts building; when
+            # the queued run gets its turn the tag exists and v$VERSION is
+            # already being released. Skip it rather than build and publish
+            # the same version twice. A manual dispatch (bump_type=skip) is
+            # an explicit republish request and is not short-circuited.
+            if [ "${{ github.event_name }}" = "push" ] &&
+               git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag $TAG already exists on origin: v$VERSION has already been released; skipping this push-triggered run."
+              echo "release=false" >> $GITHUB_OUTPUT
+              exit 0
+            fi
+
+            echo "release=true" >> $GITHUB_OUTPUT
+            echo "Skipping version bump, using current version..."
 
             if git tag -l | grep -q "^${TAG}$"; then
               echo "Tag $TAG already exists locally"
@@ -117,15 +138,12 @@ jobs:
               echo "Creating tag $TAG..."
               git tag -a "$TAG" -m "Release $VERSION"
             fi
-            echo "version=$VERSION" >> $GITHUB_OUTPUT
-            echo "tag=$TAG" >> $GITHUB_OUTPUT
-            echo "sha=$SHA" >> $GITHUB_OUTPUT
           else
             # Dispatch-bump: the version bump lands as a PR (main is
-            # protected), auto-merge lands it once the PR's CI is green,
-            # and THAT merge triggers this workflow's push path — which
-            # publishes. This run only prepares the bump; its publish
-            # jobs skip (release=false).
+            # protected) and this run polls for the required checks, merges
+            # the PR, tags the merge commit and publishes. That merge is
+            # made with the org PAT, so it also queues a push-triggered run
+            # of this workflow; the tag makes that queued run a no-op.
             echo "release=false" >> $GITHUB_OUTPUT
             if [ "${{ inputs.bump_type }}" = "custom" ]; then
               VERSION_ARG="${{ inputs.custom_version }}"
@@ -144,53 +162,80 @@ jobs:
             {
               echo "Version bump to ${VERSION} for release (dispatched with bump_type=${{ inputs.bump_type }})."
               echo ""
-              echo "Merging publishes: the merge triggers the release workflow's push path, which tags this commit and builds the platform gems."
+              echo "The dispatch run merges this PR once the required checks pass, tags the merge commit, and builds and publishes the platform gems."
             } > /tmp/bump-pr-body.md
             PR_URL=$(gh pr create \
               --title "Release: bump unibuf to ${VERSION}" \
               --body-file /tmp/bump-pr-body.md \
               --head "$BRANCH")
-            echo "Bump PR: $PR_URL (auto-merge enabled; waiting for its CI + merge)"
-            if ! gh pr merge --auto --squash "$PR_URL"; then
-              gh pr view "${PR_URL##*/}" --json state,mergeable --jq '"\(.state) mergeable=\(.mergeable)"'
-              if [ "$(gh pr view "${PR_URL##*/}" --json state --jq .state)" = "OPEN" ] &&
-                 [ "$(gh pr view "${PR_URL##*/}" --json mergeable --jq .mergeable)" = "MERGEABLE" ]; then
-                gh pr merge "${PR_URL##*/}" --squash
-              fi
-            fi
-
-            # Wait for the auto-merge to land. The merge's push cannot
-            # trigger this workflow (GITHUB_TOKEN events are suppressed),
-            # so this run continues the release itself.
             PR_NUMBER=$(basename "$PR_URL")
-            for i in $(seq 1 120); do
-              STATE=$(gh pr view "$PR_NUMBER" --json state --jq .state)
-              [ "$STATE" = "MERGED" ] && break
-              [ "$STATE" = "CLOSED" ] && {
+            echo "Bump PR: $PR_URL (waiting for required checks + mergeability)"
+
+            # Auto-merge is not allowed for this repository
+            # (allow_auto_merge=false), so `gh pr merge --auto` is refused;
+            # and a bare `gh pr merge` raced GitHub's mergeability
+            # computation (mergeable=UNKNOWN right after PR creation) and
+            # the still-pending required check (cla/ribose), failing the
+            # run. Poll the PR until it is mergeable and no longer BLOCKED
+            # (the state while a required check is pending), then attempt
+            # the squash merge; a rejected attempt (e.g. GitHub still
+            # lagging the check) is logged and retried on the next pass.
+            MERGED=false
+            for i in $(seq 1 240); do
+              STATE=$(gh pr view "$PR_NUMBER" --json state --jq .state 2>/dev/null || true)
+              if [ "$STATE" = "MERGED" ]; then
+                MERGED=true
+                break
+              fi
+              if [ "$STATE" = "CLOSED" ]; then
                 echo "Bump PR was closed without merging"
                 exit 1
-              }
-              sleep 30
+              fi
+              MERGEABLE=$(gh pr view "$PR_NUMBER" --json mergeable --jq .mergeable 2>/dev/null || true)
+              MERGE_STATE=$(gh pr view "$PR_NUMBER" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null || true)
+              if [ "$MERGEABLE" = "MERGEABLE" ] && [ "$MERGE_STATE" != "BLOCKED" ]; then
+                if gh pr merge "$PR_NUMBER" --squash; then
+                  MERGED=true
+                  break
+                fi
+                echo "Merge attempt failed (mergeable=$MERGEABLE state=$MERGE_STATE); retrying..."
+              elif [ "$MERGEABLE" = "MERGEABLE" ]; then
+                echo "PR #${PR_NUMBER} waiting on required checks (mergeable=$MERGEABLE state=$MERGE_STATE)..."
+              else
+                echo "PR #${PR_NUMBER} mergeability not computed yet ($MERGEABLE); waiting..."
+              fi
+              sleep 15
             done
-            [ "$STATE" = "MERGED" ] || {
+            if [ "$MERGED" != true ]; then
               echo "Timed out waiting for the bump PR to merge (60m)"
               exit 1
-            }
+            fi
 
+            # The merge was made with the org PAT, so its push to main does
+            # emit an event: a second release run queues behind this one
+            # (concurrency group "release"). The tag pushed below makes that
+            # run skip (see the guard in the branch above); this run
+            # continues the release itself.
             git fetch origin main
-            git checkout -q main
-            git pull -q origin main
-            SHA=$(git rev-parse HEAD)
+            SHA=$(gh pr view "$PR_NUMBER" --json mergeCommit --jq '.mergeCommit.oid')
+            if [ -z "$SHA" ] || [ "$SHA" = "null" ]; then
+              SHA=$(git rev-parse origin/main)
+            fi
+            git cat-file -e "${SHA}^{commit}"
             TAG="v${VERSION}"
-            git tag -a "$TAG" -m "Release $VERSION" "$SHA"
-            git push origin "$TAG"
+            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag $TAG already exists on origin; leaving it in place"
+            else
+              git tag -a "$TAG" -m "Release $VERSION" "$SHA"
+              git push origin "$TAG"
+            fi
             echo "tag=$TAG" >> $GITHUB_OUTPUT
             echo "sha=$SHA" >> $GITHUB_OUTPUT
             echo "release=true" >> $GITHUB_OUTPUT
           fi
 
       - name: Push version bump commit and tag
-        if: inputs.bump_type == 'skip' || inputs.bump_type == ''
+        if: (inputs.bump_type == 'skip' || inputs.bump_type == '') && steps.version.outputs.release == 'true'
         run: |
           git push origin HEAD:${{ github.ref_name }} || true
           git push origin ${{ steps.version.outputs.tag }}
