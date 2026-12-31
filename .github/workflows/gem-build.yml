@@ -11,27 +11,28 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# The cross-build image (unibuf#30), the same in release.yml: the published
-# rbsys/*:docker-rake-compiler-dock-1.13 images date from 2026-12-07 and carry
-# the 4.1.0-preview1 cross rubies (ABI 5), which Ruby 4.1.0 final (ABI 8)
-# would load silently against a superseded ABI; rake-compiler-dock 1.13.0
-# (released 2026-12-26, rake-compiler/rake-compiler-dock#222) carries the Ruby
-# 4.1.0 final cross rubies, and every 1.13.0-mri-<platform> base exists on
-# ghcr.io. Each build job builds oxidize-rb/rb-sys's image recipe at the pinned
-# commit on that base (lutaml/.github/actions/rb-sys-dock-image) because the rb_sys we lock
-# (0.9.130) still pins rake-compiler-dock 1.12.0 and publishes no 1.13 image
-# of its own. Drop the local image and RUBY_CC_VERSION once a stable rb_sys
-# ships a 4.1-capable dock.
+permissions:
+  contents: read
+  packages: read
+
+# The cross-build dock (unibuf#43): the released rb_sys 0.9.130 pins
+# rake-compiler-dock 1.12.0, whose cross-rubies map and rbsys/* images have no
+# Ruby 4.1, and upstream has not yet released a rb_sys pinning
+# rake-compiler-dock >= 1.13.0 (oxidize-rb/rb-sys#819). The vendored rb_sys
+# (third_party/rb_sys) pins rake-compiler-dock 1.13.0 — released 2026-12-26
+# (rake-compiler/rake-compiler-dock#222), with the Ruby 4.1.0 final cross
+# rubies — and defaults rb-sys-dock to ghcr.io/lutaml/rb-sys-dock-image:<rb_sys
+# version>-<platform>, built by dock-image.yml from the same oxidize-rb/rb-sys
+# docker recipe on the ghcr.io/rake-compiler/rake-compiler-dock-image:1.13.0
+# base. Drop the vendored gem and dock-image.yml once a released rb_sys ships
+# the 1.13.0 dock itself.
 #
-# The recipe installs the floating `stable` toolchain; pin the compiler the
-# shipped binaries are built with instead. Rust 1.101.0 (2026-12-22) segfaults
-# a magnus extension on x64-mingw-ucrt on Ruby 3.4 and 4.0 alike — the same
-# source built with 1.100.1 passes (parsanol/parsanol#750) — and a new stable
-# otherwise moves every platform's binary at once.
-env:
-  RB_SYS_DOCK_BASE: "1.13.0"
-  RB_SYS_DOCK_RECIPE_REV: "89f7dd964034567155c3dbf9a296402058659a1e"
-  RB_SYS_DOCK_RUST_TOOLCHAIN: "1.100.1"
+# The recipe installs the floating `stable` toolchain; dock-image.yml pins the
+# compiler the shipped binaries are built with instead. Rust 1.101.0
+# (2026-12-22) segfaults a magnus extension on x64-mingw-ucrt on Ruby 3.4 and
+# 4.0 alike — the same source built with 1.100.1 passes
+# (parsanol/parsanol#750) — and a new stable otherwise moves every platform's
+# binary at once.
 
 jobs:
   ci-data:
@@ -71,6 +72,7 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
+          bundler-cache: true
 
       # The dock's `bundle install` resolves the real Gemfile (unibuf#44):
       # every native runtime dependency now resolves a prebuilt Ruby 4.1
@@ -79,51 +81,36 @@ jobs:
       # in while parsanol published no Ruby 4.1 build (its source compile died
       # on the mingw targets) is gone.
 
-      # Build the Ruby 4.1-capable dock image for this platform (the
-      # workflow-level RB_SYS_DOCK_* comment) and point rb-sys-dock at it
-      # through RCD_IMAGE.
-      - uses: lutaml/.github/actions/rb-sys-dock-image@main
-        with:
-          platform: ${{ matrix.ruby-platform }}
-          base: ${{ env.RB_SYS_DOCK_BASE }}
-          recipe-rev: ${{ env.RB_SYS_DOCK_RECIPE_REV }}
-          rust-toolchain: ${{ env.RB_SYS_DOCK_RUST_TOOLCHAIN }}
+      # The dock image and the cross ruby set (unibuf#30, unibuf#42, unibuf#43):
+      # every platform builds the 4.1.0 binary. Ruby 4.1 makes rb_len_t 64-bit
+      # on 64-bit Windows (NEWS Feature #22400), where long stays 32-bit;
+      # magnus 0.9.5 from crates.io carries the rb_len_t fix, so mingw-ucrt
+      # builds 4.1.0 too and the Windows platform gems admit Ruby 4.1
+      # (required_ruby_version `< 4.2.dev`) instead of falling back to the
+      # source gem. rake-compiler derives a platform gem's required_ruby_version
+      # from --ruby-versions through rake-compiler-dock 1.13.0's cross-rubies
+      # map, so the Linux and macOS caps move to `< 4.2.dev` and a Ruby 4.1
+      # install resolves the prebuilt gem instead of compiling from source.
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      # The cross ruby set (unibuf#30, unibuf#42): every platform builds the
-      # 4.1.0 binary. Ruby 4.1 makes rb_len_t 64-bit on 64-bit Windows (NEWS
-      # Feature #22400), where long stays 32-bit; magnus 0.9.5 from
-      # crates.io carries the rb_len_t fix, so mingw-ucrt builds 4.1.0 too
-      # and the Windows platform gems admit Ruby 4.1 (required_ruby_version `< 4.2.dev`)
-      # instead of falling back to the source gem.
-      - name: Name the cross ruby set
-        id: rubies
-        run: |
-          echo "ruby_cc_version=4.1.0:4.0.7:3.4.11:3.3.12:3.2.11" >> "$GITHUB_OUTPUT"
-
-      # The image and the cross ruby set are the ones release.yml builds
-      # with (unibuf#30). rb_sys 0.9.130 pins rake-compiler-dock 1.12.0, whose
-      # cross-rubies map and image have no Ruby 4.1: pass the ruby set via
-      # RUBY_CC_VERSION, which rb-sys-dock reads directly when the
-      # ruby-versions input is omitted (its resolver would read the pinned
-      # 1.12.0 map and reject 4.1). rake-compiler derives a platform gem's
-      # required_ruby_version from this list, so the Linux and macOS caps
-      # move to `< 4.2.dev` and a Ruby 4.1 install resolves the prebuilt gem
-      # instead of compiling the extension from source. Drop RUBY_CC_VERSION
-      # once a stable rb-sys ships a 4.1-capable dock.
-      - uses: oxidize-rb/actions/cross-gem@v1.5.0
-        id: cross-gem
+      - name: Cross-build gem
         env:
           # The musl dock links a static crt by default, which the Ruby
           # toolchains for the musl platforms are not built against; the
           # full-matrix release (fontisan) disables it for those platforms.
           RUSTFLAGS: ${{ contains(matrix.ruby-platform, 'musl') && '-C target-feature=-crt-static' || '' }}
-          RUBY_CC_VERSION: ${{ steps.rubies.outputs.ruby_cc_version }}
-        with:
-          platform: ${{ matrix.ruby-platform }}
+        run: |
+          bundle exec rb-sys-dock \
+            --platform "${{ matrix.ruby-platform }}" \
+            --ruby-versions "3.2,3.3,3.4,4.0,4.1" \
+            --build
       - uses: actions/upload-artifact@v4
         with:
           name: cross-gem-${{ matrix.ruby-platform }}
-          path: ${{ steps.cross-gem.outputs.gem-path }}
+          path: pkg/*-${{ matrix.ruby-platform }}.gem
           if-no-files-found: error
 
   # Smoke test Linux x86_64 gem

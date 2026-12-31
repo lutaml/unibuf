@@ -1,0 +1,104 @@
+---
+name: Build dock images
+
+# Publish the rb-sys cross-build images for the Ruby 4.1.0 final cross rubies
+# (lutaml/unibuf#43). The released rb_sys (0.9.130) pins rake-compiler-dock
+# 1.12.0, whose rbsys/* images carry no Ruby 4.1, and upstream has not yet
+# released an rb_sys with a rake-compiler-dock >= 1.13.0 dock
+# (oxidize-rb/rb-sys#819). The images are oxidize-rb/rb-sys's docker recipe at
+# a pinned commit on the ghcr.io/rake-compiler/rake-compiler-dock-image
+# 1.13.0 base, pushed as ghcr.io/lutaml/rb-sys-dock-image:<rb_sys>-<platform>
+# for the vendored rb_sys (third_party/rb_sys) to use as its default
+# rb-sys-dock image. Drop this workflow together with the vendored gem once a
+# released rb_sys ships the 1.13.0 dock itself.
+#
+# The recipe installs the floating `stable` toolchain; pin the compiler the
+# shipped binaries are built with instead. Rust 1.101.0 (2026-12-22) segfaults
+# a magnus extension on x64-mingw-ucrt on Ruby 3.4 and 4.0 alike — the same
+# source built with 1.100.1 passes (parsanol/parsanol#750).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  DOCK_BASE: "1.13.0"
+  DOCK_RECIPE_REV: "89f7dd964034567155c3dbf9a296402058659a1e"
+  DOCK_RUST_TOOLCHAIN: "1.100.1"
+
+jobs:
+  image:
+    name: Build dock image (${{ matrix.platform }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - x86_64-linux
+          - aarch64-linux
+          - arm-linux
+          - x86_64-linux-musl
+          - aarch64-linux-musl
+          - arm-linux-musl
+          - x86_64-darwin
+          - arm64-darwin
+          - x64-mingw-ucrt
+          - aarch64-mingw-ucrt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and push the dock image
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(ruby -r ./third_party/rb_sys/lib/rb_sys/version.rb -e 'puts RbSys::VERSION')
+          echo "rb_sys version: $version"
+
+          recipe_url="https://raw.githubusercontent.com/oxidize-rb/rb-sys/$DOCK_RECIPE_REV/docker"
+          # Ten platform jobs fetch the recipe at once; raw.githubusercontent.com
+          # answers 503 to a burst, so retry.
+          fetch() { curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 --connect-timeout 20 "$1" -o "$2"; }
+          context="$RUNNER_TEMP/rb-sys-dock/$PLATFORM"
+          mkdir -p "$context/setup"
+          fetch "$recipe_url/Dockerfile.$PLATFORM" "$context/Dockerfile.$PLATFORM"
+          for script in lib.sh osxcross-shebang.sh rustup.sh rubygems.sh cmake.sh rubybashrc.sh rb-sys-dock.sh delete-unused-files.sh; do
+            fetch "$recipe_url/setup/$script" "$context/setup/$script"
+            chmod +x "$context/setup/$script"
+          done
+
+          base_image="ghcr.io/rake-compiler/rake-compiler-dock-image:$DOCK_BASE-mri-$PLATFORM"
+          sed -i "s|^FROM .*|FROM $base_image|" "$context/Dockerfile.$PLATFORM"
+          head -n 1 "$context/Dockerfile.$PLATFORM"
+          grep -q "^FROM $base_image\$" "$context/Dockerfile.$PLATFORM"
+          # The recipe's floating `stable` becomes the toolchain the workflows
+          # pin: a new stable moves every platform's binary at once.
+          sed -i "s|RUSTUP_DEFAULT_TOOLCHAIN=\"stable\"|RUSTUP_DEFAULT_TOOLCHAIN=\"$DOCK_RUST_TOOLCHAIN\"|" "$context/Dockerfile.$PLATFORM"
+          grep -q "RUSTUP_DEFAULT_TOOLCHAIN=\"$DOCK_RUST_TOOLCHAIN\"" "$context/Dockerfile.$PLATFORM"
+
+          image="ghcr.io/lutaml/rb-sys-dock-image:$version-$PLATFORM"
+          docker build --platform linux/amd64 -t "$image" -f "$context/Dockerfile.$PLATFORM" "$context"
+
+          # The base must carry the Ruby 4.1.0 final cross ruby the build set
+          # names in gem-build.yml / release.yml.
+          docker run --rm --platform linux/amd64 "$image" sh -c '
+            ls /usr/local/rake-compiler/ruby
+            find /usr/local/rake-compiler/ruby -name rbconfig.rb | grep "4\.1"'
+          docker run --rm --platform linux/amd64 "$image" /usr/local/cargo/bin/rustc --version
+
+          # rb-sys's build script compiles the stable-API fallback (the only
+          # Ruby 4.1 path until a Rust impl ships) with the first of CC /
+          # CC_<target> it can spawn, and falls back to the host cc when it
+          # cannot. In the darwin recipe the osxcross wrappers are one-line
+          # scripts with no shebang, so a non-shell exec gets ENOEXEC, and
+          # osxcross is not on the PATH the make -> cargo chain sees. Give the
+          # wrappers a shebang and put osxcross on the image PATH.
+          printf 'FROM %s\nENV PATH="/opt/osxcross/target/bin:$PATH"\nRUN for f in /opt/osxcross/target/bin/*; do if grep -Iq "" "$f" 2>/dev/null && ! head -n 1 "$f" | grep -q "^#!"; then sed -i "1i #!/bin/sh" "$f"; fi; done\n' "$image" \
+            | docker build --platform linux/amd64 -t "$image" -
+
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"

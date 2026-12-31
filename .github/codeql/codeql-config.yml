@@ -1,0 +1,4 @@
+---
+# Vendored upstream gems under third_party/ are not ours to analyse (unibuf#43).
+paths-ignore:
+  - third_party/**
