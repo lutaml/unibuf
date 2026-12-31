@@ -48,6 +48,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: write
   id-token: write
   pull-requests: write
@@ -548,13 +549,46 @@ jobs:
   release:
     name: Release
     needs: [prepare-version, build, stub-x64-mingw32, smoke-linux, smoke-linux-ruby41, smoke-linux-arm, smoke-macos-arm, smoke-macos-intel, smoke-windows, smoke-windows-ruby41, smoke-windows-arm]
-    if: needs.prepare-version.outputs.release == 'true'
+    # Run after a failed or canceled smoke job too, so the verification step
+    # below (not GitHub's implicit success() requirement) decides whether the
+    # build is publishable. A runner-provisioning cancellation leaves a smoke
+    # job empty (no runner_name, 0 steps); that must not block a publish.
+    if: always() && needs.prepare-version.outputs.release == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-version.outputs.sha }}
           fetch-depth: 0
+
+      # Publish only when every build succeeded and no smoke job failed.
+      # A smoke job canceled before it ever started (GitHub runner
+      # provisioning: empty runner_name, 0 steps) is tolerated; a smoke job
+      # that ran and failed is not.
+      - name: Verify the release build outcome
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100")
+          echo "$jobs" | jq -r '.jobs[] | [.name, .conclusion, (.runner_name // ""), (.steps | length)] | @tsv' | sort
+          if ! echo "$jobs" | jq -e '.jobs[] | select(.name == "Prepare version" and .conclusion == "success")' >/dev/null; then
+            echo "::error::Prepare version did not succeed"
+            exit 1
+          fi
+          bad=$(echo "$jobs" | jq -r '
+            [.jobs[]
+             | select(
+                 ((.name == "ci-data" or (.name | startswith("Build native gems (")) or .name == "Build stub gem (x64-mingw32)") and .conclusion != "success")
+                 or ((.name | startswith("Smoke test ")) and (.conclusion != "success")
+                     and (.conclusion != "skipped")
+                     and (((.conclusion == "cancelled" and (.runner_name // "") == "" and (.steps | length) == 0)) | not))
+               )
+            ] | length')
+          if [ "$bad" != "0" ]; then
+            echo "::error::Release build validation failed: $bad build/smoke job(s) failed; refusing to publish"
+            exit 1
+          fi
 
       - uses: oxidize-rb/actions/setup-ruby-and-rust@v1
         with:
