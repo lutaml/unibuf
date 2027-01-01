@@ -13,14 +13,6 @@ AllCops:
   # config targets 3.4, and Bundler/GemspecRubyVersionWarnings fails
   # CI on the mismatch.
   TargetRubyVersion: 3.1
-  # Vendored upstream gems (third_party/rb_sys, unibuf#43) are not ours to
-  # restyle. The inherited AllCops Exclude list is repeated here because a
-  # local Exclude replaces it rather than merging.
-  Exclude:
-    - db/**/*
-    - tmp/**/*
-    - vendor/**/*
-    - third_party/**/*
 
 plugins:
   - rubocop-rake

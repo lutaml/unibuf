@@ -15,17 +15,20 @@ permissions:
   contents: read
   packages: read
 
-# The cross-build dock (unibuf#43): the released rb_sys 0.9.130 pins
-# rake-compiler-dock 1.12.0, whose cross-rubies map and rbsys/* images have no
-# Ruby 4.1, and upstream has not yet released a rb_sys pinning
-# rake-compiler-dock >= 1.13.0 (oxidize-rb/rb-sys#819). The vendored rb_sys
-# (third_party/rb_sys) pins rake-compiler-dock 1.13.0 — released 2026-12-26
-# (rake-compiler/rake-compiler-dock#222), with the Ruby 4.1.0 final cross
-# rubies — and defaults rb-sys-dock to ghcr.io/lutaml/rb-sys-dock-image:<rb_sys
-# version>-<platform>, built by dock-image.yml from the same oxidize-rb/rb-sys
-# docker recipe on the ghcr.io/rake-compiler/rake-compiler-dock-image:1.13.0
-# base. Drop the vendored gem and dock-image.yml once a released rb_sys ships
-# the 1.13.0 dock itself.
+# The cross-build dock (unibuf#43, #57): the latest released rb_sys (0.9.130,
+# 2026-08-21) pins rake-compiler-dock 1.12.0, whose cross-rubies map and
+# rbsys/* images carry no Ruby 4.1, and upstream has not released an rb_sys
+# pinning rake-compiler-dock >= 1.13 with rebuilt 4.1.0 final images (the open
+# oxidize-rb/rb-sys#816 still targets 1.13.0.rc1; issue #819 records that the
+# rbsys 1.13 images carry Ruby 4.1.0-preview1, ABI 5). rb-sys-dock 0.9.130
+# reads RCD_IMAGE and RUBY_CC_VERSION directly, so the cross-build step sets
+# both: RCD_IMAGE selects the ghcr.io/lutaml/rb-sys-dock-image:<tag>-<platform>
+# images built by dock-image.yml from the oxidize-rb/rb-sys docker recipe on
+# the ghcr.io/rake-compiler/rake-compiler-dock-image:1.13.0 base (Rust pinned
+# to 1.100.1), and RUBY_CC_VERSION passes the 4.1.0 final cross ruby set
+# (rake-compiler-dock 1.13.0's map) without going through the pinned 1.12.0
+# resolver. Drop both overrides, dock-image.yml and the GHCR login once a
+# released rb_sys ships the 1.13.0 dock itself.
 #
 # The recipe installs the floating `stable` toolchain; dock-image.yml pins the
 # compiler the shipped binaries are built with instead. Rust 1.101.0
@@ -88,9 +91,9 @@ jobs:
       # builds 4.1.0 too and the Windows platform gems admit Ruby 4.1
       # (required_ruby_version `< 4.2.dev`) instead of falling back to the
       # source gem. rake-compiler derives a platform gem's required_ruby_version
-      # from --ruby-versions through rake-compiler-dock 1.13.0's cross-rubies
-      # map, so the Linux and macOS caps move to `< 4.2.dev` and a Ruby 4.1
-      # install resolves the prebuilt gem instead of compiling from source.
+      # from the RUBY_CC_VERSION list, so the Linux and macOS caps move to
+      # `< 4.2.dev` and a Ruby 4.1 install resolves the prebuilt gem instead of
+      # compiling from source.
       - name: Log in to GitHub Container Registry
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -102,10 +105,13 @@ jobs:
           # toolchains for the musl platforms are not built against; the
           # full-matrix release (fontisan) disables it for those platforms.
           RUSTFLAGS: ${{ contains(matrix.ruby-platform, 'musl') && '-C target-feature=-crt-static' || '' }}
+          # The 1.13.0-based image and the 4.1.0 final cross ruby set (the
+          # workflow comment explains both overrides).
+          RCD_IMAGE: ghcr.io/lutaml/rb-sys-dock-image:0.9.130-${{ matrix.ruby-platform }}
+          RUBY_CC_VERSION: "4.1.0:4.0.7:3.4.11:3.3.12:3.2.11"
         run: |
           bundle exec rb-sys-dock \
             --platform "${{ matrix.ruby-platform }}" \
-            --ruby-versions "3.2,3.3,3.4,4.0,4.1" \
             --build
       - uses: actions/upload-artifact@v4
         with:
